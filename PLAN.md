@@ -229,6 +229,200 @@ Specifica originale:
 - Il punto di mira C-UASP (punto medio + 5 cm) cade 2,1 mrad sopra il punto medio.
 - Nei due spezzoni in movimento entrambi i marker sono letti solo nel 51–74 % dei frame: il riferimento manca in parte.
 
+### Validazione del simulatore ottico (richiesta dell'utente del 2026-11-27)
+
+**Scopo.** Validare uno strumento interno di simulazione ottica, che genera immagini e video per dataset, facendo girare sui suoi video la pipeline SiamFC come sulle registrazioni IDS.
+
+**Dati.** Primo video: Phantom 3 a 1 km su cielo nuvoloso, camera Silent Sentinel Jaegar MK4 (1/1,8", 1920x1080 Bayer, pixel 4 µm, obiettivo ideale 800 mm F7,4), traiettoria casuale di ±1 m in 60 s, senza turbolenza; 1800 frame 960x540 a 30 fps. Copiati in `datasets/sim_phantom3_1km/` (provenienza e hash in `datasets/MANIFEST.md`).
+
+**Ground truth.** Camera e sfondo sono fermi, quindi il box del drone si ricava per differenza con lo sfondo mediano, in tutti i 1800 frame. Script `runs/sim_phantom3_1km/sim_gt.py`, uscite `gt.txt` e `gt_check.json`.
+- Box di 41x21 px (larghezza 31–44): circa 41x21 cm a 1 km, coerente con un Phantom 3.
+- Contro la traiettoria del simulatore: scala 0,0997 / 0,0999 px/mm contro 0,1001 attesi (800 mm, pixel 8 µm a 960 px), residui RMS 0,8 / 0,3 px, nessuno sfasamento tra frame e traiettoria.
+- Velocità del drone: mediana 0,4 px/frame, massimo 1,1. Rumore temporale circa 1 livello di grigio (3 nelle zone più scure), correlazione tra pixel adiacenti 0,24.
+
+**Risultato** (`tools/replay_siamfc_source.py --fx 100000 --target-range 1000 --fps 30`, impostazioni attuali; `runs/sim_phantom3_1km/replay.*`):
+- aggancio al frame 4, poi tracking al 100 %, copertura 99,8 %, nessun frame pericoloso, nessuna perdita;
+- errore del centro mediana 2,1 px (21 µrad, cioè 2 cm a 1 km), p90 3,6 px, massimo 4,9; IoU mediana 0,79;
+- detector sul drone in tutte le 276 verifiche, score 0,75–0,87 (mediana 0,82); confidenza del tracker mediana 0,87.
+
+**Lettura.** La pipeline funziona sui dati del simulatore, ma lo scenario è facile: camera e sfondo fermi, drone lento, nessuna turbolenza, buon contrasto, poco rumore. Gli score del detector sono più alti che sulle registrazioni IDS reali ben illuminate (0,70–0,76). Questo video dice che i dati simulati sono utilizzabili, non che sono realistici: per questo serve un confronto con una ripresa reale della stessa scena.
+
+**Incoerenze tra il YAML e il video** (il YAML è stato salvato 50 minuti dopo il video):
+- nel YAML la mesh del drone e lo sfondo sono disattivati;
+- la turbolenza è attiva, mentre il video è "no turb";
+- il sensore ha 480x270 pixel di calcolo, mentre i frame sono 960x540;
+- il video è a 20 fps, mentre l'mp4 e la traiettoria sono a 30 Hz.
+
+Da chiarire con l'autore del simulatore.
+
+**Prossimo passo deciso dall'utente (2026-11-27): confronto reale contro simulato nella sala delle registrazioni IDS.**
+- Si registrano la scena vuota (prima e dopo) e il Mavic fermo su un supporto, più un oggetto di dimensione nota nello stesso punto.
+- Il simulatore inserisce il modello del Mavic nel video vuoto. Per il video reale la ground truth si ricava per differenza con la scena vuota.
+- Rimandato perché la camera ha problemi. Comandi e accorgimenti nella risposta del 2026-11-27: PNG, distanza misurata, foto della scena.
+
+**Secondo video: camera in movimento** (`datasets/sim_phantom3_1km_cdyn/`). Camera sul gimbal C-dynamics simulato, che segue il drone. Stessa traiettoria del drone, Phantom 3 a 1 km, 100 frame 960x540.
+- **Durata.** Dal nome sono 50 s, quindi un frame ogni 0,5 s (2 fps); non è confermato e manca il file di progetto.
+- **Moto della camera.** Traslazione pura nell'immagine, misurata con SIFT sullo sfondo: scala 1,000 ± 0,001, rotazione ≤ 0,03°, fino a 22 px per frame (mediana 8).
+- **Drone nell'immagine.** Resta vicino al centro (474–524, 257–274 px) e cambia assetto. È illuminato dallo spot verde del laser, e accanto c'è un alone verde.
+- **Fascia nera a destra** dal frame 60 circa, fino a 229 colonne: lo sfondo del simulatore finisce.
+- **La luminosità del cielo cambia lungo la sequenza** (livello medio 122–149): lo stesso tratto di cielo ripreso in momenti diversi non combacia nemmeno con guadagno e offset (residuo 6,5 livelli di grigio).
+- **Il moto del drone rispetto al cielo non torna con la traiettoria del CSV.** È di circa 545 px orizzontali, contro ±100 px attesi per ±1 m a 1 km; il fit con tempi incogniti dà un residuo di 130 px. Possibili cause: la camera trasla (parallasse tra drone a 1 km e sfondo a 1,5 km), oppure la traiettoria o i tempi sono diversi. Servono dal simulatore il moto della camera e gli istanti dei frame.
+
+**Ground truth del secondo video.** La differenza con lo sfondo non funziona qui:
+- la camera segue il drone, che per 25 frame resta sullo stesso tratto di cielo;
+- il cielo preso da altri frame ha una luminosità diversa.
+
+Si usa invece un filtro passa-alto (frame meno sfocatura gaussiana, σ 4 px) intorno alla posizione approssimata data dal detector, escludendo i pixel verdi del laser. Il box viene dal filtro, non dal detector.
+- **Accordo.** Nella seconda metà della sequenza, dove la differenza con il mosaico dello sfondo funziona, i due metodi concordano entro 1,1 px di mediana (massimo 2,1). Il box del passa-alto è più largo di circa 1–1,5 px.
+- **Frame da verificare in `review_labels`:** 0 (bordo di nuvola, box troppo alto), 21–23 e 41–42 (box più larghi della mediana).
+- Script `sim_gt_moving.py` (registrazione e mosaico) e `sim_gt_highpass.py` in `runs/sim_phantom3_1km_cdyn/`; ground truth usata `gt_hp.txt`.
+
+**Risultato** (impostazioni attuali; `replay_fps2.*` a 2 fps, il tempo dichiarato dal nome, e `replay_fps30.*` a 30 fps, cioè moto 15 volte più rapido):
+- copertura 97 % e 96 % (tutti i frame tranne quelli prima dell'aggancio, al frame 3 e 4), nessun frame pericoloso, nessuna perdita;
+- errore del centro mediana 1,8 e 1,6 px, massimo 6 px; IoU mediana 0,79 e 0,84;
+- detector sul drone in tutte le verifiche, score 0,80–0,86;
+- **confidenza del tracker più bassa che nel primo video**: mediana 0,51 contro 0,87, minimo 0,29, vicino alla soglia di perdita di 0,25. Il cambio di assetto del drone allontana l'aspetto dal modello iniziale; le verifiche del detector tengono il tracking.
+
+**Limite.** A 2 fps la sequenza non rappresenta il funzionamento reale a 62,6 fps. Per un confronto significativo il simulatore dovrebbe generare almeno 30 fps, meglio 62,6.
+
+**Terzo video: camera in movimento e turbolenza leggera** (2026-11-30, `datasets/sim_phantom3_1km_cdyn_turb/`). 4178 frame 960x540; nessun file di progetto né traiettoria, solo un CSV dei parametri in 3 istanti.
+- **Frame rate non dichiarato.** Stimato intorno a 30 fps: la camera si sposta di 0,55 px per frame, contro 8,4 px ogni 0,5 s nel secondo video. Quindi circa 139 s.
+- **Camera.** Spostamento di mediana 0,55 px per frame, massimo 2,1.
+- **Drone.** Resta al centro (477–513, 260–275 px), si sposta di mediana 0,5 px per frame e cambia assetto; spot del laser sul drone.
+- **Altri due aerei**, di circa 42x23 px come il drone, visibili dal frame 3785 circa alla fine.
+- **Ground truth.** Filtro passa-alto con continuità, trovato in tutti i frame. Box di 43x31 px di mediana: un po' largo, ma centrato (controllo visivo). Script `sim_analyse_turb.py` in `runs/sim_phantom3_1km_cdyn_turb/`.
+- **Detector su tutti i frame.** Score sul drone 0,79–0,86, mai mancato; **nessuna rilevazione sugli aerei, nemmeno a 0,10**.
+
+**Risultato** (impostazioni attuali, 30 fps, `replay_fps30.*`):
+- aggancio al frame 4, poi tracking al 100 %, copertura 99,9 %, nessun frame pericoloso (anche con gli aerei), nessuna perdita;
+- errore del centro mediana 3,2 px (32 µrad, 3 cm a 1 km), p90 6,1, massimo 10; IoU mediana 0,60, più bassa anche perché il box vero è largo;
+- confidenza del tracker minima 0,46, mediana 0,84.
+
+**Scivolamento del box del tracker.** Nei frame 1000–3000 il box di SiamFC resta spostato a destra di 4–5 px, fino a 8–10 px, rispetto al centro vero (controllo visivo: è il tracker, non il box vero). Lo scarto medio è +2,9 px in x.
+- Il detector, negli stessi frame, sbaglia il centro di 1,2 px di mediana, contro 3,3 del tracker.
+- La verifica non corregge perché l'IoU tra box del tracker e box del detector resta sopra `CV_SIAMFC_REINIT_IOU` = 0,5: mediana 0,71, sotto 0,5 solo 2 volte su 636, una sola reinizializzazione.
+- È lo stesso fenomeno di B1 r2 (box che scivola fino a circa 30 px). Conferma che una soglia di reinizializzazione più alta, o un criterio sul centro, va valutata. Non è proposta né applicata.
+
+**Primo confronto reale contro simulato (2026-11-30)**, nella sala delle registrazioni IDS.
+- **Reale.** `recordings/20261130_133118_drone_in_volo_ground_truth_valido_1`: Mavic Mini in volo stazionario a 21,31 m, 0 dB (temporaneo, giornata luminosa), JPEG, 3757 frame a 62,6 fps, 0 perdite. Scena vuota due minuti prima: `..._132954_sfondo_vuoto_6_finale__0db`.
+- **Simulato.** `datasets/sim_mavic_21m_ids/`: modello di Mavic Mini a 21,48 m inserito su un frame della scena vuota, modello della camera IDS, obiettivo 47,9 mm, esposizione 10 ms; 300 frame 1280x962 a 30 fps.
+- **Box vero del reale** per differenza con la scena vuota: luce stabile (guadagno 0,99–1,00, offset < 1 livello di grigio). Box di 266x59 px; le punte sfocate delle eliche restano in parte fuori. Script `real_gt_bgdiff.py` in `runs/sim_vs_real_mavic_21m/`.
+
+| | reale 2040x1536 | reale ridotto a 1280x962 | simulato 1280x962 |
+|---|---|---|---|
+| Aggancio | frame 10 (0,16 s) | frame 9 | frame 147 (4,9 s) |
+| Frame affidabili | 3747 / 3757 | 3748 / 3757 | 28 / 300, poi perso |
+| Detector su tutti i frame (score del box migliore) | mediana 0,79, sopra 0,5 in 300/300 | mediana 0,79, 300/300 | **mediana 0,12, sopra 0,5 in 24/300, nessun box in 62/300** |
+| Box del detector a 1280x962 | 174x45 px | | 127x35 px (−27 % / −22 %) |
+| Errore del tracker sul box vero | mediana 6,2 px (0,26 mrad), max 10,2 px (0,43 mrad); scarto +5,1 px in x | | non misurato (nessun box vero) |
+
+**Lettura.** Il simulato non riproduce il comportamento del reale: il detector non riconosce il drone simulato. L'aggancio arriva tardi e le verifiche successive falliscono, con perdita dopo 28 frame.
+
+Differenze visibili:
+- **Drone:** bianco saturo con ombre nere nette contro grigio con contrasto moderato; senza eliche contro eliche in rotazione sfocate; più piccolo del 22–27 %.
+- **Sfondo:** contrasto molto più alto, p1–p99 11–249 contro 60–176 del reale.
+- **Impostazioni:** posizione al centro dell'immagine contro (956, 548) px; risoluzione 1280x962 con griglia di calcolo del sensore 516x388; esposizione 10 ms contro 15.
+
+Indicazioni per la prossima simulazione:
+- stessa posizione, distanza e orientamento del drone reale; uscita a 2040x1536;
+- esposizione 15 ms e guadagno 0 dB;
+- sfondo che resti uguale al frame vuoto reale, a parte il rumore;
+- drone con eliche e luminosità tarata sul drone reale;
+- box vero esportato dal simulatore.
+
+**Dimensione misurata sull'immagine** (non sui box del detector), alla scala del simulatore (1 px ≈ 1 mm a 21,3 m):
+- reale: 266x59 px, con le eliche in rotazione; le punte sfumate restano in parte fuori;
+- simulato: 200x48 px, cioè 202x48 mm, la larghezza del Mavic Mini aperto **senza eliche** (con le eliche 290 mm).
+
+La differenza in larghezza (−25 %) viene dalle eliche mancanti. In altezza (−19 %) pesano le eliche sopra i bracci e forse l'angolo di vista della mesh.
+
+**Traiettorie per il simulatore** (richiesta dell'utente, 2026-11-30): `runs/sim_vs_real_mavic_21m/traiettorie/`.
+- Due CSV, uno per il volo stazionario (`valido_1`) e uno per il drone in movimento, con t, x, y, z in mm per l'oggetto "mavic mini 3 step (2)". Formato dei CSV di traiettoria del simulatore; più i file `_dettagli.csv` e `LEGGIMI.txt`.
+- **Metodo.** Box vero per differenza con la scena vuota, riproiettato con il modello di camera del simulatore (sensore a 47,995 mm, pixel 2,25 µm, asse al centro del sensore, ROI a offset (8, 8)): il drone simulato cade sugli stessi pixel. z costante a 21,31 m.
+- **Fuori dai file.** L'assetto (nel video in movimento il drone si inclina) e la profondità, che non si misura in modo affidabile con una camera sola.
+- **Origine della mesh.** Nella simulazione il centro del drone visibile cadeva a (+9, −5) px dall'asse con il drone in (0, 0): la mesh ha l'origine spostata.
+- Script `make_sim_trajectory.py` in `runs/sim_vs_real_mavic_21m/`.
+
+**Seconda simulazione, "realistica"** (2026-11-30 sera, `datasets/sim_mavic_21m_ids_v2/`): contrasto corretto e drone posizionato con il CSV del volo stazionario; 150 frame 1280x962 a 30 fps (5 s). Confronto sugli stessi istanti dei primi 5 s (griglia a 30 fps); script `compare_sim_real.py`, risultati `compare_5s.json`, replay `real_5s.*`, `sim_v1_5s.*`, `sim_v2.*`.
+
+| primi 5 s | reale | sim v1 | sim v2 |
+|---|---|---|---|
+| Aggancio | frame 10 (0,16 s) | frame 18 (0,6 s) | frame 4 (0,13 s) |
+| Frame affidabili | 303 / 313 | 27 / 150, poi perso | 146 / 150 |
+| Detector, box migliore su 150 frame | mediana 0,79 (p10 0,78), 150 sopra 0,5 | mediana 0,12, 19 sopra 0,5, 33 senza box | mediana 0,73 (p10 0,65), 150 sopra 0,5 |
+| Confidenza del tracker | 0,98–1,00 | 0,80–0,97 (solo 27 frame) | 0,95–0,99 |
+| Drone (px della ROI reale) | 266x59 | 200x48 | 198x50 |
+| Fondo vicino al drone / drone p5–p95 | 106 / 30–144 | — | 140 / 20–171 |
+| Centro del drone meno centro reale, allo stesso istante | — | circa 230 px (posizione diversa) | −7,8 / +2,4 px (mediana) |
+
+**Lettura.** La seconda simulazione riproduce il comportamento del reale: aggancio immediato, tracking continuo, detector sopra 0,5 in tutti i frame, confidenza alta. Restano differenze misurabili:
+- score del detector un po' più basso (0,73 contro 0,79);
+- drone ancora senza eliche (−25 % in larghezza);
+- sfondo più chiaro del 32 % (140 contro 106) e drone un po' più contrastato;
+- centro spostato di circa 8 px a sinistra, cioè 8 mm.
+
+**Terza iterazione: repliche di 60 s dei due video con drone** (2026-12-01, `datasets/sim_mavic_21m_stazionario_v3/` e `..._movimento_v3/`, dai CSV di traiettoria). Confronto sugli stessi istanti (griglia a 30 fps, 1800 istanti):
+- script `compare_v3.py`, risultati `compare_v3.json`;
+- replay `sim_v3_*.csv`;
+- video affiancati `confronto_v3_*_60s.mp4`.
+
+| | stazionario reale | stazionario sim | movimento reale | movimento sim |
+|---|---|---|---|---|
+| Frame affidabili su 1800 | 1795 | 1796 | 1795 | 1796 |
+| Detector, box migliore: mediana / p10 | 0,79 / 0,77 | 0,71 / 0,65 | 0,78 / 0,75 | 0,68 / 0,50 |
+| Detector sotto 0,5 | 0 | 0 | 27 | **175** |
+| Confidenza SiamFC: mediana / minimo | 1,00 / 0,96 | 1,00 / 0,94 | 0,87 / 0,40 | 0,83 / 0,48 |
+| Centro SiamFC meno box vero reale: mediana (p90) | 6,2 (8,0) px | 10,0 (11,6) px | 8,5 (19,1) px | 12,6 (20,3) px |
+
+**Lettura.** Le repliche riproducono bene il comportamento del sistema: stesso aggancio, stessa continuità, confidenza simile, anche il calo di confidenza durante il movimento. Resta un detector più basso di circa 0,08–0,10. In movimento la differenza cresce: 175 istanti sotto 0,5 contro 27, concentrati tra 20 e 60 s. Probabile causa: senza eliche e con il drone inclinato, la sagoma simulata si allontana di più da quella reale. Il centro simulato resta spostato di circa (−8, +4..+10) px, e lo scarto cresce verso la fine del video in movimento (mediana 19 px a 50–60 s).
+
+Il simulatore usa un obiettivo da 47,9 mm, "tarato sulla misura": fx ≈ 21 300 px. Con questa focale un marker da 5 cm a 21 m misura circa 51 px, come i 50–52 px misurati in V7 (dato utile per la domanda aperta di V7; la calibrazione in uso non cambia).
+
+### V7 — Prima prova dal vivo, motori spenti (2026-12-01)
+
+`cuasp.py` con la camera IDS, camera ferma, drone in movimento nell'inquadratura, motori disabilitati. Registro per frame: `runs/live/cuasp_20261201_164716.csv`; riepilogo `..._summary.json` e grafico `..._timeline.png`, fatti con `runs/live/analyse_live.py`.
+
+**Comportamento del sistema**
+- 108 s di prova.
+- **Aggancio:** primo a 16,8 s (prima della comparsa del drone il detector non ha dato agganci).
+- **Due uscite dal campo**, a 40,2 s dal bordo sinistro (u = 53 px) e a 68,6 s dal bordo destro (u = 2030 px):
+  - "perso" dopo 5 frame;
+  - "cerca" dopo 1 s;
+  - nuovo aggancio in 2,7 e 2,6 s;
+  - nessun campione valido per i motori mentre il drone era perso.
+- **Durante il tracking:** confidenza mediana 0,96; verifiche del detector 396/398 con box, score mediano 0,78 (p5 0,70).
+- **Segni coerenti:** correlazione +1,00 tra u e d_az, −1,00 tra v e d_po. Escursione −53..+29 mrad in azimut, −24..+25 mrad in elevazione.
+- Nessun aggancio su altri oggetti.
+
+**Frame elaborati: 53 al secondo invece di 62,6.** Il 14–18 % dei frame della camera viene saltato in modo uniforme, anche senza drone, quando il tracker non lavora.
+- **Causa misurata.** Il ciclo di lavoro della camera (`CameraAPI._worker_loop` in `camera.py`, copia di C-UASP) attende con `Event.wait(timeout)`, che su questo PC dura 17 ms di mediana (p90 26 ms) quando gliene si chiedono 14,3. `time.sleep` invece ne dura 14,8 (p90 15,1). La sorgente prende solo l'ultimo frame, quindi quelli arrivati nel frattempo si saltano.
+- **Effetto.** Comandi motore comunque ≤ 50 Hz, ma fino a 16 ms di età in più sui frame saltati.
+- **Correzione applicata il 2026-12-01** (decisione dell'utente): attesa con `time.sleep`; `PROVENANCE.md`, cambiamento 7.
+  - Ciclo verificato a 70,0 iterazioni/s con una sorgente finta.
+  - Test `tests/test_camera_worker_timing.py`; suite 333 passati + 1 fallimento noto.
+  - Da confermare con la camera nella prossima prova: i frame saltati nel registro dovrebbero scendere verso 0.
+
+Altri dati: tempo del detector 47 ms di mediana (29 ms nella misura V5), tracker 8,5 ms (p99 27). Probabile contesa della GPU con il processo dell'altro account (4,2 GB occupati).
+
+Dopo la prova, su richiesta dell'utente, `CV_CUAS_DEBUG_DRAW_HZ` è passato da 2 a 10. Il registro della prossima prova dirà se costa frame elaborati.
+
+**Seconda e terza prova dal vivo** (2026-12-01, con `time.sleep` nel ciclo della camera e la finestra a 10 Hz): `runs/live/cuasp_20261201_165624.*` (182 s) e `..._170000.*` (212 s). `..._165608` è un avvio di 4 s senza drone.
+
+| | prova 1 (16:47) | prova 2 (16:56) | prova 3 (17:00) |
+|---|---|---|---|
+| Frame elaborati al secondo | 53,0 | 59,0 | 59,2 |
+| Frame saltati: mentre cerca / mentre segue | 14,6 / 15,3 % | 3,6 / 5,9 % | 4,1 / 5,5 % |
+| Perdite (di cui con il box oltre il bordo) | 2 (2) | 12 (12) | 9 (8) |
+| Confidenza di SiamFC durante il tracking: mediana / p5 | 0,96 / 0,61 | 0,87 / 0,45 | 0,98 / 0,68 |
+| Verifiche del detector con box, score mediano | 396/398, 0,78 | 650/655, 0,77 | 704/716, 0,78 |
+| Tempo del detector (mediana) | 47 ms | 47 ms | 46 ms |
+
+- **Correzione del ciclo confermata:** frame saltati dal 15 % al 4–6 %. Il resto viene dai picchi del tracker (p99 28–31 ms) e dalle rilevazioni, più forse la finestra a 10 Hz. Si potrebbe isolare con una prova a 2 Hz.
+- **Perdite:** 20 su 21 avvengono con il box già oltre il bordo, cioè il drone che esce dall'inquadratura. Poi "cerca" e nuovo aggancio, a volte in meno di 1 s, con le verifiche che confermano il drone.
+  - Le tre transizioni dirette da "perso" a "segue", con salti di 220–510 px, sono nuovi agganci del detector (score 0,65–0,74) su un drone rientrato da un altro punto. Le verifiche seguenti sono a 0,7–0,8, centrate sul tracker.
+- **Unica perdita in mezzo all'inquadratura** (prova 3, 165,4 s, 267 px dal bordo): drone molto veloce, circa 33 px per frame, cioè circa 2000 px/s. La confidenza era alta (0,93–1,00), ma le verifiche del detector sono fallite (0,41, poi nessun box); probabile sfocatura da movimento a 15 ms di esposizione. Nuovo aggancio dopo 1,4 s. Comportamento sicuro: nessun campione valido mentre il drone era perso.
+- **Segni** sempre coerenti (correlazione ±1,00). Escursione fino a −54..+29 mrad in azimut e −29..+33 mrad in elevazione.
+
 ### V4b — Ricerca degli iperparametri del tracker
 
 **Perché.** Il paper CFNet (App. F) mostra che gli iperparametri del tracker incidono molto. Li sceglie con una random search di 300 combinazioni su un validation set separato dal test. I valori della Tab. 2 sono tarati su sequenze generiche (VOT/Temple-Color) con la rete RGB; il nostro dominio è diverso: droni piccoli su cielo, teleobiettivo, grigio, 50–70 fps.

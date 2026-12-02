@@ -121,6 +121,37 @@ These alter how the copied runtime behaves, not only what it is configured to do
      `calibration/calibration_legacy_20260921_x_test.yaml` (user decision of 2026-11-16,
      inconsistencies accepted); only a comment was added.
 
+6. **Camera trigger turned off by the runtime** (`control/suncubes/camera.py`,
+   `_disable_triggers()`, 2026-11-30).
+   - C-UASP does not touch `TriggerMode`: the camera runs with whatever it loads at power-on.
+     On 2026-11-30 the camera's UserSet1 (its power-on set, `UserSetDefault`) had been saved
+     with a hardware trigger: `TriggerMode=On`, `TriggerSource=Line0`, rising edge, on both
+     `FrameStart` and `ExposureStart` (plus a 1 ms exposure and 300 MB/s). The camera
+     delivered no frames, to the runtime or to IDS peak Cockpit; the capture loop only saw
+     buffer timeouts. ROI and offsets in UserSet1 were unchanged (2040x1536 at (8, 8)).
+   - The trigger setup is needed by someone later (user, 2026-11-30), so UserSet1 is left
+     as it is and nothing is saved to the camera.
+   - Here: before the acquisition starts, `TriggerMode` is set to `Off` for every available
+     `TriggerSelector` entry and read back; the selector is restored. A rejected write or a
+     mode that does not read back `Off` -> exception, the camera start fails. A camera without
+     `TriggerMode` is accepted.
+   - Verified on the camera on 2026-11-30: from the power-on state (trigger `On`), the
+     producer delivered 187 frames in 3 s (62.3 fps), 2040x1536, 15 ms exposure.
+   - The change stays in the camera until it is unplugged, so IDS peak Cockpit also streams
+     after a runtime start; after a power cycle Cockpit needs the trigger turned off by hand.
+
+7. **The camera worker waits with `time.sleep`** (`control/suncubes/camera.py`,
+   `CameraAPI._worker_loop`, user decision of 2026-12-01).
+   - C-UASP waits between iterations with `self._stop_event.wait(timeout=...)`. On Windows that
+     timeout is coarse: on the training PC a 14.3 ms request (70 Hz) took 17 ms median, p90
+     26 ms. In the first live test (`runs/live/cuasp_20261201_164716.csv`) the worker processed
+     53 frames/s and skipped 14-18 % of the 62.6 fps camera frames, also with no drone.
+   - Here: `time.sleep(sleep_s)` (high-resolution timer, 14.8 ms for 14.3 ms). The stop event is
+     still checked at every iteration, so `stop()` returns within one period (14 ms). Freshness
+     checks, gating and the latest-frame policy are unchanged.
+   - Verified: the loop runs at 70.0 iterations/s (fake source, 3 s). Test
+     `tests/test_camera_worker_timing.py`.
+
 ### Integration changes (SiamFC tracker, PLAN.md Phases 3-4)
 
 - `control/cuasp.py`: `CV_TARGET_TRACKER` selection (`TARGET_TRACKER`, default `"siamfc"`);
@@ -130,6 +161,14 @@ These alter how the copied runtime behaves, not only what it is configured to do
   as gating confidence; start-up banner (tracker, fixed range, weight paths and SHA256);
   debug window (SiamFC box, detections, status line, "fixed" laser range label); message
   `[MOTOR] marker lost` -> `[MOTOR] target lost`. PBVS signs, gain and clamp are unchanged.
+  2026-12-01: per-frame CSV log of the SiamFC source (`FrameLogWriter`, `FRAME_LOG`,
+  `FRAME_LOG_DIR`, `_frame_log_meta()`; settings `CV_CUAS_FRAME_LOG`, `CV_CUAS_FRAME_LOG_DIR`).
+  Observation only: the loop drains the source's records after the motor submission and
+  writes them; an I/O error disables the log and never stops the supervisor.
+  2026-12-01: optional mp4 of the annotated debug window (`DebugVideoWriter`, `DEBUG_VIDEO`,
+  setting `CV_CUAS_DEBUG_VIDEO = 0`; `_draw_debug_frame(..., video=)`), enabled for a run by
+  the single command-line option `--debug-video` (`_parse_command_line()`). C-UASP has no
+  command line; nothing else is read from it.
 - `control/suncubes/camera.py`: `_build_source()` routes `provider_mode == "ids_siamfc"` to
   `suncubes.siamfc_source.IdsSiamFCCorrectionSourceAdapter` (lazy import); comment on the
   modes in `CameraConfig`. Nothing else changes in this file.
@@ -145,7 +184,7 @@ New files (not copies): `control/suncubes/siamfc_source.py`, `control/suncubes/s
 `tools/`, the other `tests/test_siamfc_*`, `tests/test_eval_detector.py`,
 `tests/test_replay_tool.py`, `tests/test_train_detector_stop.py`,
 `tests/test_cuasp_siamfc_e2e.py`, `tests/test_motor_dispatcher_stop_order.py`,
-`tests/test_record_ids.py`, `tests/test_ids_camera_settings.py`.
+`tests/test_record_ids.py`, `tests/test_ids_camera_settings.py`, `tests/test_camera_worker_timing.py`.
 
 ## Baseline test status at copy time
 

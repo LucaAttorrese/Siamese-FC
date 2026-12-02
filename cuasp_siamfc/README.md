@@ -49,6 +49,18 @@ reasons, in [PROVENANCE.md](PROVENANCE.md), "Local changes to the copied files")
    exposure instead of 20 ms. Result: 62.6 fps instead of 43.2 fps. Gain +6 dB since
    2026-11-17: at 0 dB the indoor frames on an overcast day were too dark for the detector
    in front of dark backgrounds.
+6. **The camera trigger is turned off at every start** (`camera.py`, `_disable_triggers()`,
+   2026-11-30). The camera's power-on set (UserSet1) now holds a hardware trigger on `Line0`,
+   kept for later use, and in that state the camera delivers no frames. The runtime sets
+   `TriggerMode=Off` on every trigger selector without saving anything to the camera. If the
+   trigger cannot be turned off, the camera start fails. **IDS peak Cockpit** shows no image
+   after the camera is plugged in: set *Trigger Mode* to *Off* (for both *Frame Start* and
+   *Exposure Start*) by hand, or start the runtime or `tools/record_ids.py` once. Do not save
+   it to a user set.
+7. **The camera worker waits with `time.sleep`** (`camera.py`, `CameraAPI._worker_loop`,
+   2026-12-01). C-UASP waited with `Event.wait(timeout)`, which on Windows lasts 17 ms instead
+   of 14.3: the first live test processed 53 of the 62.6 frames/s. Now the loop runs at the
+   requested 70 Hz; the stop is still checked at every iteration.
 
 ## Using this repository on the training PC
 
@@ -317,6 +329,38 @@ another machine). The fixed range for the parallax correction is
 cd control
 ..\.venv\Scripts\python cuasp.py
 ```
+
+**Per-frame log** (2026-12-01, `CV_CUAS_FRAME_LOG = 1` by default): in SiamFC mode `cuasp.py`
+writes one CSV row per camera frame to `<repository>/runs/live/cuasp_<date_time>.csv`
+(directory: `CV_CUAS_FRAME_LOG_DIR`), with a `.json` of the settings and the loaded weights.
+
+| Columns | Meaning |
+|---|---|
+| `sequence`, `ts_capture_ns`, `t_s` | camera frame sequence, capture time, time from the first logged frame |
+| `tracker_state`, `tracker_reason` | state of the SiamFC session |
+| `valid`, `reason` | the correction candidate and why it is (not) valid |
+| `confidence`, `peak`, `apce` | tracker confidence measures |
+| `bx`, `by`, `bw`, `bh` | tracker box: pixel-centre convention, full-resolution pixels |
+| `aim_u`, `aim_v` | aim pixel |
+| `d_az_rad`, `d_po_rad`, `z_m`, `age_s` | laser angles, fixed range, sample age |
+| `update_ms` | tracker time |
+| `det_*` | detector job applied just before the frame: purpose, frame, time, count, best box and score, ROI |
+| `pbvs_*`, `motor_queued`, `loop_frame` | the supervisor's result, only on the frames it used |
+| `records_dropped` | records lost if the loop could not drain them |
+
+**Debug video** (2026-12-01, on request): `..\.venv\Scripts\python cuasp.py --debug-video`
+also records the annotated debug window as `runs/live/cuasp_<date_time>_debug.mp4`, next to
+the per-frame log with the same name.
+- One frame per window update (`CV_CUAS_DEBUG_DRAW_HZ`, 10 Hz), at the preview resolution
+  (`CV_CUAS_DEBUG_MAX_WIDTH`, 960 px).
+- Each frame is stamped with `t`, the same time as the log's `t_s`; `_debug_index.csv` maps
+  video frames to capture timestamps.
+- `CV_CUAS_DEBUG_VIDEO = 1` turns it on permanently. It needs the debug window.
+- This is the only command-line option; everything else stays in the configuration.
+
+The log only observes: it does not change any decision. The debug window shows, at
+`CV_CUAS_DEBUG_DRAW_HZ` (2 Hz), the last detector boxes (thin yellow, `det <score>`) and the
+SiamFC box coloured by state (green tracking, orange lost, red searching).
 
 ## Network weights: CFNet "Baseline-conv5", not the original 2016 SiamFC
 

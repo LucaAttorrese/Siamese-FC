@@ -84,7 +84,60 @@ def _camera_nodes(log, gain_unit=""):
         _Node("PayloadSize", log, 2040 * 1536),
         _Node("AcquisitionStart", log),
         _Node("AcquisitionStop", log),
+        *_trigger_nodes(log),
     ]
+
+
+class _Entry:
+    def __init__(self, symbolic):
+        self._symbolic = symbolic
+
+    def SymbolicValue(self):
+        return self._symbolic
+
+
+class _TriggerSelector:
+    name = "TriggerSelector"
+
+    def __init__(self, log, entries, current):
+        self._log, self._entries, self.current = log, list(entries), current
+
+    def AvailableSymbolicValues(self):
+        return list(self._entries)
+
+    def CurrentEntry(self):
+        return _Entry(self.current)
+
+    def SetCurrentEntry(self, e):
+        if e not in self._entries:
+            raise RuntimeError(f"TriggerSelector: no entry {e}")
+        self.current = e
+        self._log.append((self.name, e))
+
+
+class _TriggerMode:
+    """TriggerMode selected by TriggerSelector; ``stuck`` selectors ignore writes (camera refusing them)."""
+
+    name = "TriggerMode"
+
+    def __init__(self, log, selector, modes, stuck=()):
+        self._log, self._selector, self.modes, self._stuck = log, selector, dict(modes), set(stuck)
+
+    def CurrentEntry(self):
+        key = self._selector.current if self._selector is not None else None
+        return _Entry(self.modes[key])
+
+    def SetCurrentEntry(self, e):
+        key = self._selector.current if self._selector is not None else None
+        if key not in self._stuck:
+            self.modes[key] = e
+        self._log.append((self.name, (key, e)))
+
+
+def _trigger_nodes(log, stuck=()):
+    """Trigger state of the U3-33DxXCP-M as read on 2026-11-30 (hardware trigger saved in UserSet1)."""
+    sel = _TriggerSelector(log, ["FrameStart", "ExposureStart"], current="ExposureStart")
+    return [sel, _TriggerMode(log, sel, {"FrameStart": "On", "ExposureStart": "On"}, stuck=stuck)]
 
 
 # ---------------------------------------------------------------------------- gain
@@ -240,6 +293,45 @@ def test_producer_writes_the_configured_camera_settings(monkeypatch, cuasp_modul
     assert written["Gain"] == pytest.approx(10 ** 0.3)  # 6 dB -> factor 1.995 (camera readback 2026-11-17)
     names = [n for n, _ in log]
     assert names.index("DeviceLinkThroughputLimit") < names.index("AcquisitionFrameRateTarget") < names.index("StartAcquisition")
+    assert nm.nodes["TriggerMode"].modes == {"FrameStart": "Off", "ExposureStart": "Off"}
+    assert names.index("TriggerMode") < names.index("StartAcquisition")
+    assert ("UserSetSave", "execute") not in log  # nothing is saved to the camera
+
+
+def test_producer_start_fails_when_the_trigger_cannot_be_turned_off(monkeypatch, cuasp_module):
+    log = []
+    nodes = [n for n in _camera_nodes(log) if n.name not in ("TriggerSelector", "TriggerMode")]
+    nm = _NodeMap(nodes + _trigger_nodes(log, stuck={"FrameStart"}))
+    prod = _producer(monkeypatch, cuasp_module, nm, log)
+    with pytest.raises(RuntimeError, match="IDS capture start failed"):
+        prod.start(timeout_s=5.0)
+    assert "StartAcquisition" not in [n for n, _ in log]
+
+
+# ---------------------------------------------------------------------------- trigger
+
+
+def test_triggers_are_turned_off_for_every_selector_and_the_selector_restored():
+    log = []
+    nm = _NodeMap(_trigger_nodes(log))
+    assert cam._disable_triggers(nm) == ["FrameStart", "ExposureStart"]
+    assert nm.nodes["TriggerMode"].modes == {"FrameStart": "Off", "ExposureStart": "Off"}
+    assert nm.nodes["TriggerSelector"].current == "ExposureStart"
+
+
+def test_a_trigger_that_stays_on_raises():
+    log = []
+    nm = _NodeMap(_trigger_nodes(log, stuck={"ExposureStart"}))
+    with pytest.raises(RuntimeError, match="ExposureStart.*'On'"):
+        cam._disable_triggers(nm)
+
+
+def test_trigger_without_selector_and_camera_without_trigger():
+    log = []
+    mode = _TriggerMode(log, None, {None: "On"})
+    assert cam._disable_triggers(_NodeMap([mode])) == ["TriggerMode"]
+    assert mode.modes[None] == "Off"
+    assert cam._disable_triggers(_NodeMap([])) == []
 
 
 def test_producer_start_fails_on_a_gain_the_camera_cannot_apply(monkeypatch, cuasp_module):

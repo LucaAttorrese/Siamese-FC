@@ -91,6 +91,11 @@ Riferimenti di regressione:
 - **Frame rate**: il limite era il `DeviceLinkThroughputLimit` di 162 MB/s salvato nella camera (43,2 fps a qualsiasi esposizione). Ora il runtime lo porta a 300 MB/s (`CV_IDS_LINK_THROUGHPUT_LIMIT_BPS`). Massimi con 300 MB/s: 47,7 fps a 20 ms, 62,6 a 15 ms (scelto dall'utente), 67,9 a 12 ms o meno; **70 Hz non raggiungibile** con questo ROI. Il ciclo di `cuasp.py` gira a `CV_CUAS_LOOP_HZ` = 70, ma invia comandi motore solo con un frame nuovo (`_is_new_visual_sample`).
 - **Unità del guadagno**: corretto il 2026-11-16 (`_set_gain_db()` in `camera.py`). Da dB a fattore lineare (1,0–15,85 su questa camera); fuori range l'avvio della camera fallisce. A 15 ms le immagini sono il 25 % più scure che a 20 ms: +2,5 dB le riportano al livello precedente.
 - **Binding IDS** (2026-11-11): l'SDK IDS peak 26.06.1 non include wheel Python; i binding vengono da PyPI (`ids_peak==1.17.0`, `ids_peak_ipl==1.18.0`, extra `ids` in `pyproject.toml`), già installati nella venv. In `camera.py` (C-UASP) `_buffer_to_mono8_numpy()` chiama `ConvertTo("Mono8")` con una stringa, che `ids_peak_ipl` 1.18 rifiuta; l'errore viene ignorato e l'immagine usata così com'è. Va bene perché la camera consegna davvero Mono8 (`PixelFormat` riletto, immagini verificate il 2026-11-16).
+- **Camera senza immagini con LED verde: trigger hardware in `UserSet1`** (2026-11-30). Qualcuno ha salvato in `UserSet1` (caricato all'accensione) `TriggerMode=On`, sorgente `Line0`, su `FrameStart` ed `ExposureStart`, più esposizione 1 ms e 300 MB/s. ROI invariato. La camera non trasmetteva, nemmeno in IDS peak Cockpit.
+  - Il trigger serve a qualcuno in futuro (indicazione dell'utente): **non salvare `UserSet1`**.
+  - Da allora `camera.py` (`_disable_triggers()`) mette `TriggerMode=Off` su tutti i selettori a ogni avvio, verifica la rilettura e fa fallire l'avvio se non ci riesce (`PROVENANCE.md`, cambiamento 6; 4 test nuovi, suite 331 passati + 1 fallimento noto). Verificato con la camera: 62,3 fps partendo dal trigger attivo.
+  - Cockpit, dopo aver ricollegato la camera, va sistemato a mano (*Trigger Mode* su *Off* per *Frame Start* ed *Exposure Start*) oppure avviando una volta il runtime o `record_ids.py`.
+  - Il processo `python3.13` della sessione Windows 2 (altro account), aperto dal 27/11, non tiene la camera: risultava apribile in Control.
 - **Memoria virtuale esaurita da Esplora risorse** (2026-11-11): `explorer.exe`, aperto dal 7 novembre, aveva 101 GB di memoria privata. La memoria virtuale del sistema era esaurita (0,3 GB liberi su 127) e ogni nuovo processo Python falliva all'avvio con `OpenBLAS error: Memory allocation still failed`. Non è un errore del codice. Rimedio: Gestione attività → Esplora risorse → Riavvia (lo fa l'utente; non terminare processi di sistema). Probabile causa: miniature di cartelle con moltissime immagini (dataset, registrazioni).
 
 ## ▶ PUNTO DI RIPRESA (aggiornato al 2026-11-16)
@@ -183,12 +188,69 @@ Sono documentate in `PROVENANCE.md` (cambiamenti di comportamento 3–5) e nel R
         - Solo box, FP16 con batch norm fuse: 5,9 ms, come SiamFC anche con YOLO in parallelo.
         - Solo tracker sulle 29 registrazioni: fallimenti 13 → 1, deriva 6124 → 284 frame, errore 0,71 → 0,32 mrad, AUC della confidenza 0,54 → 0,85. Senza la verifica, quindi più duro del runtime.
         - I passi 1–2 (integrazione, misura V4) non sono approvati.
+      - **Validazione del simulatore ottico avviata il 2026-11-27** (richiesta dell'utente; dettagli in PLAN, "Validazione del simulatore ottico").
+        - Video di prova: Phantom 3 a 1 km, camera Jaegar MK4 + 800 mm, 1800 frame 960x540 a 30 fps.
+        - Dati copiati in `datasets/sim_phantom3_1km/` (hash in `datasets/MANIFEST.md`) dall'altro account del PC, `C:\Users\SunCubes-LAP-03_user\Desktop\Fede V\optical simulations`. Gli originali si leggono soltanto.
+        - Ground truth per differenza con lo sfondo fermo, coerente con la traiettoria del simulatore entro 1 px; risultati in `runs/sim_phantom3_1km/`.
+        - Copertura 99,8 %, errore 2,1 px (21 µrad), 0 frame pericolosi; scenario facile.
+        - Il YAML del progetto non coincide in tutto con il video: da chiarire con l'autore.
+        - Visione con `review_labels.py` (ground truth in verde, box SiamFC in blu con `d`): `--labels ..\runs\<run>\review\<nome>.csv --fps <fps> --start 0`, file creati da `runs/<run>/sim_to_review.py`.
+        - **Prossimo passo deciso dall'utente:** confronto tra reale e simulato.
+          - Si registrano la scena vuota (prima e dopo) e il Mavic fermo su un supporto, più un oggetto di dimensione nota.
+          - Il simulatore inserisce il Mavic nel video vuoto.
+          - Rimandato per problemi alla camera (2026-11-27). Registrare in PNG con la distanza misurata.
+        - **Secondo video, camera in movimento** (`datasets/sim_phantom3_1km_cdyn/`, 100 frame, forse 2 fps):
+          - ground truth con filtro passa-alto (la differenza con lo sfondo qui non funziona); risultati in `runs/sim_phantom3_1km_cdyn/`;
+          - copertura 96–97 %, errore 1,6–1,8 px, 0 frame pericolosi;
+          - confidenza del tracker più bassa (mediana 0,51, minima 0,29) per il cambio di assetto del drone;
+          - il moto del drone rispetto al cielo non torna con il CSV: servono dal simulatore il moto della camera e gli istanti dei frame.
+        - **Terzo video, camera in movimento e turbolenza leggera** (2026-11-30, `datasets/sim_phantom3_1km_cdyn_turb/`, da `D:\Fede V\V-optics Systems software\simulazioni\`):
+          - 4178 frame, circa 30 fps stimati; due aerei estranei dal frame 3785 circa, mai rilevati dal detector;
+          - copertura 99,9 %, 0 frame pericolosi, errore 3,2 px;
+          - nei frame 1000–3000 il box di SiamFC scivola di 4–10 px a destra e la verifica non lo corregge (IoU con il detector 0,6–0,7, sopra `reinit_iou` 0,5): stesso fenomeno di B1 r2; risultati in `runs/sim_phantom3_1km_cdyn_turb/`.
+        - **Primo confronto reale contro simulato (2026-11-30)**: Mavic Mini in volo stazionario a 21,31 m (`recordings/20261130_133118_..._valido_1`) contro `datasets/sim_mavic_21m_ids/`; risultati in `runs/sim_vs_real_mavic_21m/`, dettagli in PLAN.
+          - **Reale:** aggancio in 0,16 s, tracking al 100 %, errore 0,26 mrad di mediana, detector 0,78–0,80.
+          - **Simulato:** detector con mediana 0,12; aggancio a 4,9 s, poi perso dopo 28 frame.
+          - Il drone simulato è bianco saturo; lo sfondo ha contrasto esagerato; risoluzione 1280x962.
+          - La mesh è senza eliche: 202 mm di larghezza contro 266 px (≈ mm) del reale, quindi −25 % in larghezza e −19 % in altezza.
+          - Traiettorie per il simulatore dei due video con drone (stazionario e in movimento) in `runs/sim_vs_real_mavic_21m/traiettorie/`, con `LEGGIMI.txt`: box vero riproiettato con il modello di camera del simulatore, z costante a 21,31 m.
+          - **Seconda simulazione "realistica"** (`datasets/sim_mavic_21m_ids_v2/`, 150 frame, 5 s), con contrasto corretto e posizione presa dal CSV:
+            - aggancio in 0,13 s, 146/150 frame affidabili, detector con mediana 0,73 contro 0,79 del reale;
+            - restano: niente eliche, sfondo più chiaro del 32 %, centro spostato di circa 8 px a sinistra;
+            - confronto in `runs/sim_vs_real_mavic_21m/compare_5s.json`.
+          - **Terza iterazione (2026-12-01): repliche di 60 s dei due video con drone**, da `C:\Users\SunCubes-LAP-03_user\Documents\V-optics video drone\` a `datasets/sim_mavic_21m_{stazionario,movimento}_v3/`:
+            - SiamFC come sul reale: 1796/1800 frame affidabili, confidenza simile;
+            - detector più basso di 0,08–0,10; in movimento 175 istanti sotto 0,5 contro 27 del reale;
+            - centro spostato di circa 10–13 px;
+            - `compare_v3.json` e video `confronto_v3_*_60s.mp4` in `runs/sim_vs_real_mavic_21m/`.
+      - **Registro CSV per frame in `cuasp.py`** (2026-12-01, richiesta dell'utente per la prova dal vivo di V7 a motori spenti):
+        - impostazioni `CV_CUAS_FRAME_LOG = 1` e `CV_CUAS_FRAME_LOG_DIR` (vuoto vuol dire `runs/live/`);
+        - la sorgente SiamFC raccoglie un record per frame (`drain_frame_records()`, opzione `frame_log`): box, stato, rilevazione applicata, angoli; il ciclo aggiunge il risultato PBVS;
+        - solo osservazione, non cambia decisioni; colonne nel README, sezione 8;
+        - test: e2e esteso più `test_frame_log_is_off_unless_requested`; suite 332 passati + 1 fallimento noto.
+      - **Prima prova dal vivo V7, motori spenti** (2026-12-01, `runs/live/cuasp_20261201_164716.*`; dettagli in PLAN, "V7 — Prima prova dal vivo"):
+        - aggancio, due uscite dal campo con perdita e riaggancio in circa 2,7 s, segni coerenti, verifiche del detector 0,78;
+        - **frame elaborati 53/s invece di 62,6**: `Event.wait` nel `_worker_loop` di `camera.py` dura 17 ms invece di 14,3. **Corretto con `time.sleep` il 2026-12-01** (decisione dell'utente; `PROVENANCE.md` cambiamento 7; ciclo a 70,0/s con sorgente finta). Da confermare con la camera;
+        - `CV_CUAS_DEBUG_DRAW_HZ` portato da 2 a 10 su richiesta dell'utente.
+        - **Prove 2 e 3** (`runs/live/cuasp_20261201_165624.*`, `..._170000.*`; tabella in PLAN):
+          - 59 frame elaborati al secondo, saltati 4–6 % invece del 15 %;
+          - 20 perdite su 21 al bordo (uscite dall'inquadratura), con nuovo aggancio confermato dalle verifiche;
+          - una perdita a metà inquadratura per un movimento molto veloce (circa 2000 px/s, verifiche del detector fallite).
+        - **Video della finestra di debug** (2026-12-01, scelta dell'utente "A, attivabile da terminale"):
+          - `python cuasp.py --debug-video` scrive `runs/live/cuasp_<data_ora>_debug.mp4` (10 fps, 960 px) con il tempo `t` uguale al `t_s` del registro, più `_debug_index.csv`;
+          - impostazione `CV_CUAS_DEBUG_VIDEO = 0`;
+          - unica opzione da riga di comando di `cuasp.py`;
+          - test e2e con finestra simulata; suite 335 passati + 1 fallimento noto.
+          - Nelle prove dal vivo di oggi i frame non sono stati salvati (solo il CSV).
       - **Prossimi passi possibili** (da far scegliere all'utente):
         - resto della fase 3: `reinit_iou`, verifica più frequente a confidenza intermedia, dimensione minima dei box legata alla distanza; nessuno è proposto né approvato;
         - fase 4, validazione finale di V4;
         - facoltativi: nuovo training del detector con i frame IDS, P5, B3/B4 registrati di nuovo a 6 dB;
         - poi V3, V4b, V7 e V8.
     - Il guadagno si cambia solo da `CV_IDS_GAIN_DB` in `settings.py`: `record_ids.py` non ha un'opzione per il guadagno.
+    - **2026-11-30: `CV_IDS_GAIN_DB` portato temporaneamente a 0.0 per le registrazioni del giorno e riportato a 6.0 a fine sessione** (decisioni dell'utente; giornata luminosa, a 6 dB fino al 39 % dei pixel era a 255).
+      - Registrazioni del giorno per il confronto con il simulatore: `recordings/20261130_*`.
+      - Sono a 0 dB quelle da `sfondo_vuoto_3_0db` in poi. Quelle prima (`prova1_png`, `sfondo_vuoto`, `_1`, `_2`) sono a 6 dB, con perdite in scrittura (portatile a batteria).
   - Analisi del blocco B: `tools/replay_siamfc_source.py <rec>/frames --calibration calibration\calibration_legacy_20260921_x_test.yaml --fps 62.6 --out ..\runs\v4_blockB\<nome>.csv` (da `cuasp_siamfc/`). Gli script di controllo (accordo tracker–detector, dettaglio delle perdite, provini con i box, prova del guadagno simulato) erano nella cartella temporanea della sessione: vanno riscritti se servono.
 
 **Prossimo passo: registrare frame IDS nell'ambiente reale e analizzarli (V4)** secondo `RECORDING_PROTOCOL.md`: blocco A scena vuota (priorità massima), B drone a 20–22 m, C con marker ArUco, D camera in movimento. Circa 35–40 minuti di riprese, 45–75 GB.

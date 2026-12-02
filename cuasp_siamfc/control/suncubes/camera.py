@@ -508,6 +508,8 @@ class _IdsLatestFrameProducer:
                 "AcquisitionMode",
                 lambda n: n.SetCurrentEntry(str(self._cfg.get("acquisition_mode", "Continuous"))),
             )
+            # cuasp_siamfc (2026-11-30): free-running capture whatever the camera's UserSet1 says.
+            _disable_triggers(nodemap)
 
             # cuasp_siamfc: before the frame-rate target, whose reachable maximum depends on it.
             throughput_bps = _float_or_none(self._cfg.get("link_throughput_limit_bps"))
@@ -3206,7 +3208,13 @@ class CameraAPI:
             next_tick += float(period_s)
             sleep_s = next_tick - time.monotonic()
             if sleep_s > 0.0:
-                self._stop_event.wait(timeout=sleep_s)
+                # cuasp_siamfc (2026-12-01): time.sleep instead of self._stop_event.wait(timeout=...).
+                # On Windows the Event timeout is coarse: 17 ms median (p90 26 ms) for a 14.3 ms request
+                # on the training PC, so the worker ran at ~53 Hz and skipped ~15 % of the 62.6 fps
+                # frames (live test runs/live/cuasp_20261201_164716). time.sleep uses a high-resolution
+                # timer (14.8 ms, p90 15.1 ms). The stop event is still checked every iteration, so
+                # stop() waits at most one period longer than before.
+                time.sleep(sleep_s)
             else:
                 # Do not try to catch up by running multiple stale iterations.
                 next_tick = time.monotonic()
@@ -3415,6 +3423,43 @@ def _set_link_throughput_limit_bps(nodemap, limit_bps: float) -> float:
         raise ValueError(f"link throughput limit {value} B/s is not a multiple of the camera step {inc} B/s")
     node.SetValue(value)
     return float(value)
+
+
+def _disable_triggers(nodemap) -> list[str]:
+    """cuasp_siamfc (2026-11-30): sets ``TriggerMode`` to ``Off`` for every available ``TriggerSelector``.
+
+    The runtime needs a free-running camera. C-UASP never touched the trigger, so the camera
+    used whatever it loaded at power-on: on 2026-11-30 the U3-33DxXCP-M on the training rig
+    had a hardware trigger (``Line0``, rising edge, on both ``FrameStart`` and ``ExposureStart``)
+    saved in UserSet1, its power-on set. It then delivered no frames at all, and the capture loop
+    only saw buffer timeouts. The setting is left in the camera (somebody may need it again),
+    so it is turned off here, at every start, without saving anything to the camera. A write
+    that is rejected or does not read back as ``Off`` raises, so the start fails instead of
+    waiting for triggers that never come. The selector is put back to its previous entry.
+    A camera without ``TriggerMode`` is accepted (it cannot be triggered). Returns the
+    selectors that were set (``["TriggerMode"]`` when there is no selector).
+    """
+    mode = _find_first_node(nodemap, ("TriggerMode",))
+    if mode is None:
+        return []
+
+    def _set_off(where: str) -> None:
+        mode.SetCurrentEntry("Off")
+        got = str(mode.CurrentEntry().SymbolicValue())
+        if got != "Off":
+            raise RuntimeError(f"TriggerMode for {where} reads back {got!r} after setting 'Off'")
+
+    selector = _find_first_node(nodemap, ("TriggerSelector",))
+    if selector is None:
+        _set_off("the camera")
+        return ["TriggerMode"]
+    original = str(selector.CurrentEntry().SymbolicValue())
+    names = [str(s) for s in selector.AvailableSymbolicValues()]
+    for name in names:
+        selector.SetCurrentEntry(name)
+        _set_off(f"TriggerSelector={name}")
+    selector.SetCurrentEntry(original)
+    return names
 
 
 def _set_acquisition_frame_rate_target_hz(nodemap, target_hz: float) -> bool:

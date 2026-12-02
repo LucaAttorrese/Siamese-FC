@@ -59,6 +59,7 @@ target; the clipping maps that to 0.
 
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 import math
@@ -630,6 +631,15 @@ class IdsSiamFCCorrectionSourceAdapter:
         self._last_debug_ns = 0
         self._last_debug: dict[str, Any] = {"available": False, "reason": "debug_disabled"}
 
+        # Optional per-frame record (cfg "frame_log": true), drained by the caller with
+        # drain_frame_records(). Bounded: if nobody drains it, the oldest records are dropped.
+        # Pure observation: it does not change any decision of the tracker or the gating.
+        self._frame_log_enable = bool(self._cfg.get("frame_log", False))
+        self._frame_records: deque[dict[str, Any]] = deque(maxlen=int(self._cfg.get("frame_log_max", 4096)))
+        self._frame_records_dropped = 0
+        self._frame_log_lock = Lock()
+        self._pending_det_record: Optional[dict[str, Any]] = None
+
         self._stats_lock = Lock()
         self._stats: dict[str, Any] = {
             "version": CAMERA_CUDA_VERSION,
@@ -719,6 +729,67 @@ class IdsSiamFCCorrectionSourceAdapter:
         with self._debug_lock:
             return _clone_debug_payload(self._last_debug)
 
+    @property
+    def frame_log_enabled(self) -> bool:
+        return self._frame_log_enable
+
+    def drain_frame_records(self) -> list[dict[str, Any]]:
+        """Per-frame records collected since the last call (empty unless cfg "frame_log" is true).
+
+        One record per new camera frame: tracker state and box (pixel-centre convention),
+        aim pixel, candidate validity/reason, angles, timings, and the detector job applied
+        just before that frame (if any). ``records_dropped`` in each record counts records
+        lost because the buffer was not drained in time.
+        """
+        with self._frame_log_lock:
+            out = list(self._frame_records)
+            self._frame_records.clear()
+        return out
+
+    def _record_frame(
+        self,
+        sequence: int,
+        ts_capture_ns: int,
+        frame_wh: tuple[int, int],
+        obs: TrackObservation,
+        candidate: CorrectionCandidate,
+        aim_px: Optional[tuple[float, float]],
+        update_ms: float,
+    ) -> None:
+        box = obs.bbox_xywh
+        det = self._pending_det_record
+        self._pending_det_record = None
+        rec: dict[str, Any] = {
+            "sequence": int(sequence),
+            "ts_capture_ns": int(ts_capture_ns),
+            "width": int(frame_wh[0]),
+            "height": int(frame_wh[1]),
+            "tracker_state": obs.state,
+            "tracker_reason": obs.reason,
+            "valid": bool(candidate.reliable),
+            "reason": candidate.reason,
+            "confidence": obs.confidence,
+            "peak": obs.peak,
+            "apce": obs.apce,
+            "bx": None if box is None else float(box[0]),
+            "by": None if box is None else float(box[1]),
+            "bw": None if box is None else float(box[2]),
+            "bh": None if box is None else float(box[3]),
+            "aim_u": None if aim_px is None else float(aim_px[0]),
+            "aim_v": None if aim_px is None else float(aim_px[1]),
+            "d_az_rad": candidate.d_az_rad if candidate.reliable else None,
+            "d_po_rad": candidate.d_po_rad if candidate.reliable else None,
+            "z_m": candidate.z_m,
+            "age_s": candidate.age_s,
+            "update_ms": float(update_ms),
+            **(det or {"det_purpose": None}),
+        }
+        with self._frame_log_lock:
+            if len(self._frame_records) == self._frame_records.maxlen:
+                self._frame_records_dropped += 1
+            rec["records_dropped"] = self._frame_records_dropped
+            self._frame_records.append(rec)
+
     def fast_stats(self) -> dict[str, Any]:
         with self._stats_lock:
             out = dict(self._stats)
@@ -759,6 +830,12 @@ class IdsSiamFCCorrectionSourceAdapter:
         candidate, aim_px, p_l = self._candidate_from_observation(obs, k_runtime, ts_capture_ns)
         self._last_candidate = candidate
         self._update_debug(gray, candidate, obs, aim_px, k_runtime)
+        if self._frame_log_enable:
+            try:
+                self._record_frame(int(packet.sequence), ts_capture_ns, (w, h), obs, candidate, aim_px, update_ms)
+            except Exception:  # the log must never affect the correction
+                with self._stats_lock:
+                    self._stats["frame_log_errors"] = int(self._stats.get("frame_log_errors", 0)) + 1
         return candidate
 
     # ------------------------------------------------------------------ internals
@@ -819,6 +896,21 @@ class IdsSiamFCCorrectionSourceAdapter:
             self._stats["last_detection_ms"] = float(outcome.elapsed_ms)
             if outcome.detections:
                 self._stats["detections_ok"] += 1
+        if self._frame_log_enable:
+            best = max(outcome.detections, key=lambda d: d.score) if outcome.detections else None
+            roi = outcome.request.roi_xywh
+            self._pending_det_record = {
+                "det_purpose": outcome.request.purpose,
+                "det_sequence": int(outcome.sequence),
+                "det_ms": float(outcome.elapsed_ms),
+                "det_n": len(outcome.detections),
+                "det_score": None if best is None else float(best.score),
+                "det_x": None if best is None else float(best.bbox_xywh[0]),
+                "det_y": None if best is None else float(best.bbox_xywh[1]),
+                "det_w": None if best is None else float(best.bbox_xywh[2]),
+                "det_h": None if best is None else float(best.bbox_xywh[3]),
+                "det_roi": None if roi is None else "%d %d %d %d" % tuple(int(v) for v in roi),
+            }
         assert self._session is not None
         self._session.apply_detection(outcome)
 

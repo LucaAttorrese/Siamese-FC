@@ -147,7 +147,10 @@ CV_CUAS_CUDA_MODE = "auto"  # auto | off | force
 CV_CUAS_CUDA_USE_KLT = 1
 CV_CUAS_CUDA_BENCHMARK_FRAMES = 8
 
-CV_CUAS_DEBUG_DRAW_HZ = 2.0
+# cuasp_siamfc (2026-12-01, user request before the second live test): 2.0 -> 10.0 so the debug
+# window follows the drone. Display only (source snapshot + cuasp.py window); the per-frame log
+# (CV_CUAS_FRAME_LOG) shows whether it costs processed frames.
+CV_CUAS_DEBUG_DRAW_HZ = 10.0
 CV_CUAS_DEBUG_MAX_WIDTH = 960  # px, single-marker debug snapshot
 # Range used to project the debug overlay's expected-laser-position marker
 # when no target is tracked (with a target, that target's own range is used).
@@ -378,6 +381,17 @@ CV_DETECTOR_CONFIRM_MAX_GAP_S = 0.5
 
 CV_CUAS_LOOP_HZ = CV_IDS_FRAME_RATE_TARGET_HZ
 CV_CUAS_DEBUG_DISPLAY_SCALE = 0.33
+# cuasp_siamfc (2026-12-01, user request for the live V7 test): per-frame CSV log of the SiamFC
+# source (tracker box and state, detector job applied, aim pixel, angles, PBVS result, timings),
+# written by cuasp.py to <CV_CUAS_FRAME_LOG_DIR>/cuasp_<date_time>.csv with a .json of the settings.
+# Observation only: it does not change any decision. Empty dir -> <repository>/runs/live.
+# About 20 KB/s at 62.6 fps.
+CV_CUAS_FRAME_LOG = 1
+CV_CUAS_FRAME_LOG_DIR = ""
+# cuasp_siamfc (2026-12-01): mp4 of the annotated debug window, next to the per-frame log
+# (<log>_debug.mp4 + _debug_index.csv), one frame per window update (CV_CUAS_DEBUG_DRAW_HZ).
+# Normally off; enabled for one run with `python cuasp.py --debug-video`.
+CV_CUAS_DEBUG_VIDEO = 0
 # Note: CV_CUAS_DEBUG_DRAW_HZ is shared with the fast-tracking block above;
 # both cuasp.py's own debug loop and camera.py's per-source debug snapshot
 # gating read the same name.

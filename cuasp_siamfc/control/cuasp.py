@@ -1,6 +1,7 @@
 """CUAS supervisor: CameraAPI target/correction -> PBVS -> PCMM/KAS motor dispatch.
 
 No CLI is used by design: edit the variables in the CONFIGURATION section.
+(cuasp_siamfc exception, 2026-12-01: the single option --debug-video records the debug window.)
 
 Pipeline (see suncubes/camera.py for the vision side):
 - CameraAPI drives IDS acquisition, KLT tracking, asynchronous ArUco detection,
@@ -201,6 +202,11 @@ DEBUG_WINDOW_NAME = "CV CUAS"
 DEBUG_WINDOW_SCALE = float(getattr(settings, "CV_CUAS_DEBUG_DISPLAY_SCALE", 0.33))
 DEBUG_DRAW_HZ = float(getattr(settings, "CV_CUAS_DEBUG_DRAW_HZ", 2.0))
 DEBUG_WINDOW_SIZE = (1280, 820)
+# cuasp_siamfc: per-frame CSV log of the SiamFC source (see settings.CV_CUAS_FRAME_LOG).
+FRAME_LOG = bool(int(getattr(settings, "CV_CUAS_FRAME_LOG", 0)))
+FRAME_LOG_DIR = str(getattr(settings, "CV_CUAS_FRAME_LOG_DIR", "") or "")
+# cuasp_siamfc: mp4 of the annotated debug view (also enabled by the --debug-video option).
+DEBUG_VIDEO = bool(int(getattr(settings, "CV_CUAS_DEBUG_VIDEO", 0)))
 
 # Motor safety switch. The compute path is always active; commands are sent only
 # when this is True. Motor actuation is intentionally slower than camera processing:
@@ -363,6 +369,7 @@ def _draw_debug_frame(
     frame_idx: int,
     processed_fps_hz: Optional[float],
     motor_status: Optional["MotorRuntimeStatus"],
+    video: Optional["DebugVideoWriter"] = None,
 ) -> bool:
     if not snapshot.get("available"):
         return False
@@ -522,6 +529,9 @@ def _draw_debug_frame(
             (10, y), cv2_mod.FONT_HERSHEY_SIMPLEX, 0.58, (200, 200, 0), 2, cv2_mod.LINE_AA,
         )
 
+    if video is not None:  # cuasp_siamfc: annotated view at preview resolution, before the window downscale
+        video.write(cv2_mod, vis, snapshot.get("ts_capture_ns"))
+
     draw_scale = float(DEBUG_WINDOW_SCALE) if DEBUG_WINDOW_SCALE > 0.0 else 1.0
     if abs(draw_scale - 1.0) > 1e-6:
         vis = cv2_mod.resize(
@@ -532,6 +542,177 @@ def _draw_debug_frame(
     cv2_mod.imshow(DEBUG_WINDOW_NAME, vis)
     key = cv2_mod.waitKey(1) & 0xFF
     return key in (ord("q"), 27)
+
+
+# =============================================================================
+# Per-frame CSV log (cuasp_siamfc, observation only)
+# =============================================================================
+
+FRAME_LOG_COLUMNS = (
+    "sequence", "ts_capture_ns", "t_s", "width", "height",
+    "tracker_state", "tracker_reason", "valid", "reason", "confidence", "peak", "apce",
+    "bx", "by", "bw", "bh", "aim_u", "aim_v", "d_az_rad", "d_po_rad", "z_m", "age_s", "update_ms",
+    "det_purpose", "det_sequence", "det_ms", "det_n", "det_score", "det_x", "det_y", "det_w", "det_h", "det_roi",
+    "pbvs_ok", "pbvs_reason", "pbvs_az_deg", "pbvs_po_deg", "motor_queued", "loop_frame", "records_dropped",
+)
+
+
+class FrameLogWriter:
+    """Writes the SiamFC source's per-frame records to CSV (one row per camera frame).
+
+    Boxes are in the tracker's pixel-centre convention, full-resolution frame pixels;
+    det_* is the detector job applied just before that frame (best box). pbvs_* is
+    filled only for the frame the supervisor loop actually used. Any I/O error disables
+    the log with a message: it never stops the supervisor.
+    """
+
+    def __init__(self, directory: Path, meta: dict[str, Any]) -> None:
+        import csv  # noqa: PLC0415
+        import json  # noqa: PLC0415
+
+        directory.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        self.path = directory / f"cuasp_{stamp}.csv"
+        (directory / f"cuasp_{stamp}.json").write_text(json.dumps(meta, indent=2, default=str), encoding="utf-8")
+        self._fh = open(self.path, "w", newline="", encoding="utf-8")
+        self._csv = csv.writer(self._fh)
+        self._csv.writerow(FRAME_LOG_COLUMNS)
+        self._t0_ns: Optional[int] = None
+        self._rows = 0
+        self._last_flush_s = time.monotonic()
+        self.enabled = True
+
+    @staticmethod
+    def _fmt(v: Any) -> Any:
+        if v is None:
+            return ""
+        if isinstance(v, bool):
+            return int(v)
+        if isinstance(v, float):
+            return "" if not math.isfinite(v) else f"{v:.6g}"
+        return v
+
+    def write(self, records: list[dict[str, Any]], correction: Optional[CameraCorrection], pbvs: Optional[CuasCorrection],
+              motor_queued: bool, loop_frame: int) -> None:
+        if not self.enabled or not records:
+            return
+        try:
+            for rec in records:
+                ts = int(rec["ts_capture_ns"])
+                if self._t0_ns is None:
+                    self._t0_ns = ts
+                row = dict(rec)
+                row["t_s"] = (ts - self._t0_ns) * 1e-9
+                if (correction is not None and pbvs is not None and correction.ts_capture_ns is not None
+                        and int(correction.ts_capture_ns) == ts):
+                    row.update(pbvs_ok=bool(pbvs.reliable), pbvs_reason=pbvs.reason, pbvs_az_deg=float(pbvs.d_az_motor_units),
+                               pbvs_po_deg=float(pbvs.d_po_motor_units), motor_queued=bool(motor_queued), loop_frame=int(loop_frame))
+                self._csv.writerow([self._fmt(row.get(c)) for c in FRAME_LOG_COLUMNS])
+                self._rows += 1
+            now = time.monotonic()
+            if now - self._last_flush_s >= 1.0:
+                self._fh.flush()
+                self._last_flush_s = now
+        except Exception as exc:
+            self.enabled = False
+            print(f"[CUAS] frame log disabled after an error: {type(exc).__name__}: {exc}")
+
+    def close(self) -> None:
+        try:
+            self._fh.close()
+        except Exception:
+            pass
+        print(f"[CUAS] frame log: {self._rows} frames -> {self.path}")
+
+
+class DebugVideoWriter:
+    """mp4 of the annotated debug view (cuasp_siamfc, option --debug-video / CV_CUAS_DEBUG_VIDEO).
+
+    One video frame per debug-window update (CV_CUAS_DEBUG_DRAW_HZ), at the preview resolution
+    (CV_CUAS_DEBUG_MAX_WIDTH), with the time of the frame stamped on it: ``t`` is seconds from
+    ``t0_ns`` (the first frame of the per-frame CSV log when it is on), so it matches the log's
+    ``t_s``. A sidecar CSV maps video frames to capture timestamps. Any error disables the
+    video with a message: it never stops the supervisor.
+    """
+
+    def __init__(self, path: Path, fps: float, t0_ns_getter: Any = None) -> None:
+        self.path = path
+        self.index_path = path.with_name(path.stem + "_index.csv")
+        self._fps = max(float(fps), 1.0)
+        self._t0_ns_getter = t0_ns_getter
+        self._writer: Any = None
+        self._size: Optional[tuple[int, int]] = None
+        self._index: Any = None
+        self._t0_ns: Optional[int] = None
+        self.frames = 0
+        self.enabled = True
+
+    def write(self, cv2_mod, vis: np.ndarray, ts_capture_ns: Optional[int]) -> None:
+        if not self.enabled:
+            return
+        try:
+            h, w = vis.shape[:2]
+            if self._writer is None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self._writer = cv2_mod.VideoWriter(str(self.path), cv2_mod.VideoWriter_fourcc(*"mp4v"), self._fps, (w, h))
+                if not self._writer.isOpened():
+                    raise RuntimeError(f"cannot open {self.path}")
+                self._size = (w, h)
+                self._index = open(self.index_path, "w", encoding="utf-8")
+                self._index.write("video_frame,ts_capture_ns,t_s\n")
+            if (w, h) != self._size:
+                vis = cv2_mod.resize(vis, self._size)
+            t_txt = ""
+            if ts_capture_ns is not None:
+                if self._t0_ns is None:
+                    t0 = self._t0_ns_getter() if callable(self._t0_ns_getter) else None
+                    self._t0_ns = int(t0) if t0 is not None else int(ts_capture_ns)
+                t_s = (int(ts_capture_ns) - self._t0_ns) * 1e-9
+                t_txt = f"t={t_s:8.2f} s"
+                self._index.write(f"{self.frames},{int(ts_capture_ns)},{t_s:.4f}\n")
+            else:
+                self._index.write(f"{self.frames},,\n")
+            frame = vis.copy()
+            cv2_mod.putText(frame, f"{t_txt}  {time.strftime('%H:%M:%S')}", (10, frame.shape[0] - 12),
+                            cv2_mod.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2, cv2_mod.LINE_AA)
+            self._writer.write(frame)
+            self.frames += 1
+        except Exception as exc:
+            self.enabled = False
+            print(f"[CUAS] debug video disabled after an error: {type(exc).__name__}: {exc}")
+
+    def close(self) -> None:
+        for obj in (self._writer, self._index):
+            try:
+                if obj is not None:
+                    obj.release() if hasattr(obj, "release") else obj.close()
+            except Exception:
+                pass
+        if self.frames:
+            print(f"[CUAS] debug video: {self.frames} frames -> {self.path}")
+
+
+def _frame_log_meta(siamfc_mode: bool, loaded_weights: dict[str, Any]) -> dict[str, Any]:
+    meta: dict[str, Any] = {
+        "code_version": CV_CUAS_CODE_VERSION,
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "target_tracker": TARGET_TRACKER,
+        "motor_commands_enabled": bool(ENABLE_MOTOR_COMMANDS),
+        "calibration": str(CALIBRATION_YAML),
+        "camera": {
+            "width": IDS_WIDTH, "height": IDS_HEIGHT, "exposure_time_us": IDS_EXPOSURE_TIME_US, "gain_db": IDS_GAIN_DB,
+            "link_throughput_limit_bps": IDS_LINK_THROUGHPUT_LIMIT_BPS,
+        },
+        "loop_hz": CUAS_LOOP_HZ,
+        "gating": {"max_age_s": MAX_AGE_S, "conf_min": SIAMFC_CONF_MIN if siamfc_mode else CONFIDENCE_MIN, "z_min_m": Z_MIN_M},
+        "pbvs": {"gain": PBVS_GAIN, "max_error_deg": PBVS_MAX_ERROR_DEG,
+                 "az_sign": PBVS_RAW_TO_CMD_AZ_SIGN * POINTING_AZ_DIR_CMD, "po_sign": PBVS_RAW_TO_CMD_PO_SIGN * POINTING_PO_DIR_CMD},
+        "loaded_weights": loaded_weights,
+        "box_convention": "pixel-centre (pixel i covers [i-0.5, i+0.5]); add 0.5 to x, y for edge coordinates",
+    }
+    if siamfc_mode:
+        meta["siamfc"], meta["detector"] = _siamfc_source_dicts()
+    return meta
 
 
 # =============================================================================
@@ -1055,6 +1236,7 @@ def _build_camera_config() -> CameraConfig:
     siamfc_mode = TARGET_TRACKER == "siamfc"
     if siamfc_mode:
         source_cfg["siamfc"], source_cfg["detector"] = _siamfc_source_dicts()
+        source_cfg["frame_log"] = bool(FRAME_LOG)
     else:
         source_cfg["aruco"] = {
             "dict_name": ARUCO_DICT_NAME,
@@ -1132,13 +1314,36 @@ async def main() -> None:
         await motor_dispatcher.start()
 
     camera_started = False
+    frame_log: Optional[FrameLogWriter] = None
+    debug_video: Optional[DebugVideoWriter] = None
     try:
         await asyncio.to_thread(camera_api.start)
         camera_started = True
         # Weights actually loaded (path + SHA256 computed at load time), siamfc mode only.
-        loaded = getattr(getattr(camera_api._app, "_source", None), "weights_info", None)
+        source = getattr(camera_api._app, "_source", None)
+        loaded = getattr(source, "weights_info", None)
         for name, info in (loaded or {}).items():
             print(f"loaded {name} weights: {info.get('path')} sha256={info.get('sha256')} {info.get('device', '')}".rstrip())
+
+        drain_records = getattr(source, "drain_frame_records", None)
+        log_dir = Path(FRAME_LOG_DIR) if FRAME_LOG_DIR else SCRIPT_DIR.parent.parent / "runs" / "live"
+        if FRAME_LOG and siamfc_mode and callable(drain_records):
+            try:
+                frame_log = FrameLogWriter(log_dir, _frame_log_meta(siamfc_mode, dict(loaded or {})))
+                print(f"frame log: {frame_log.path}")
+            except Exception as exc:
+                print(f"[CUAS] frame log not started: {type(exc).__name__}: {exc}")
+                frame_log = None
+
+        if DEBUG_VIDEO:
+            if not SHOW_DEBUG_WINDOW:
+                print("[CUAS] debug video requested but the debug window is off: no video")
+            else:
+                stem = frame_log.path.stem if frame_log is not None else f"cuasp_{time.strftime('%Y%m%d_%H%M%S')}"
+                fl = frame_log
+                debug_video = DebugVideoWriter(log_dir / f"{stem}_debug.mp4", DEBUG_DRAW_HZ,
+                                               (lambda: fl._t0_ns) if fl is not None else None)
+                print(f"debug video: {debug_video.path} ({DEBUG_DRAW_HZ:.0f} fps)")
 
         if SHOW_DEBUG_WINDOW:
             cv2_mod.namedWindow(DEBUG_WINDOW_NAME, cv2_mod.WINDOW_NORMAL)
@@ -1186,6 +1391,9 @@ async def main() -> None:
                 command_queued = motor_dispatcher.submit(pbvs, frame_index=frame_idx, capture_ns=capture_ns)
                 last_submitted_capture_ns = capture_ns
 
+            if frame_log is not None:
+                frame_log.write(drain_records(), correction, pbvs, command_queued, frame_idx)
+
             now_s = time.monotonic()
             if PRINT_EVERY_S > 0.0 and (now_s - last_print_s) >= float(PRINT_EVERY_S):
                 last_print_s = now_s
@@ -1222,6 +1430,7 @@ async def main() -> None:
                     stop = _draw_debug_frame(
                         cv2_mod, correction, pbvs, snapshot, frame_idx, processed_fps_hz,
                         motor_dispatcher.status if motor_dispatcher is not None else None,
+                        video=debug_video,
                     )
                 else:
                     key = cv2_mod.waitKey(1) & 0xFF
@@ -1240,6 +1449,15 @@ async def main() -> None:
         if motor_dispatcher is not None:
             await motor_dispatcher.stop()
 
+        if frame_log is not None:
+            try:  # records of the last frames (no PBVS for them), then close
+                frame_log.write(drain_records(), None, None, False, -1)
+            except Exception:
+                pass
+            frame_log.close()
+        if debug_video is not None:
+            debug_video.close()
+
         if camera_started:
             try:
                 await asyncio.to_thread(camera_api.stop)
@@ -1253,7 +1471,21 @@ async def main() -> None:
                 pass
 
 
+def _parse_command_line(argv: list[str]) -> None:
+    """cuasp_siamfc: the only command-line option; everything else stays in the CONFIGURATION section."""
+    import argparse  # noqa: PLC0415
+
+    global DEBUG_VIDEO
+    ap = argparse.ArgumentParser(description="CUAS supervisor (configuration in suncubes/settings.py)")
+    ap.add_argument("--debug-video", action="store_true",
+                    help="also record the annotated debug window as mp4 next to the per-frame log (runs/live)")
+    args = ap.parse_args(argv)
+    if args.debug_video:
+        DEBUG_VIDEO = True
+
+
 if __name__ == "__main__":
+    _parse_command_line(sys.argv[1:])
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
