@@ -14,6 +14,9 @@ drifting ones (IoU < 0.3): AUC, 0.5 = useless, 1 = perfect.
 
 Usage (from cuasp_siamfc/):
   .venv/Scripts/python experiments/siammask/compare_ids.py --out ../runs/siammask_step0 REC [REC ...]
+  # any sequence (e.g. simulated videos): frames folder (*.jpg or *.png) and a ground-truth file read by
+  # replay_siamfc_source.read_gt; --fx only converts px to mrad in the summary
+  .venv/Scripts/python experiments/siammask/compare_ids.py --out ../runs/siammask_sim --name NAME       --frames DIR --gt FILE --fx 100000
 """
 
 from __future__ import annotations
@@ -42,7 +45,7 @@ from suncubes.siamfc.net import SiamFCNet  # noqa: E402
 from suncubes.siamfc.tracker import SiamFCTracker  # noqa: E402
 from tracker import SiamMaskTracker  # noqa: E402
 
-FX = 24119.0  # calibration_legacy_20260921_x_test.yaml, the calibration in use
+FX = 24119.0  # calibration_legacy_20260921_x_test.yaml, the calibration in use (--fx overrides it)
 REF_FRAMES = 5
 SKIP_AFTER_FAILURE = 5
 
@@ -150,11 +153,25 @@ def summarise(name, rows, runner):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("recordings", nargs="+")
+    ap.add_argument("recordings", nargs="*")
+    ap.add_argument("--name", help="sequence name for --frames/--gt")
+    ap.add_argument("--frames", type=Path, help="frames folder of a sequence outside recordings/")
+    ap.add_argument("--gt", type=Path, help="ground truth of --frames")
+    ap.add_argument("--fx", type=float, default=None, help="focal length in px for the mrad columns")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--siamfc", type=Path, default=ROOT / "pretrained/networks/baseline-conv5_gray_e100.pth")
     ap.add_argument("--siammask", type=Path, default=ROOT / "pretrained/siammask/SiamMask_VOT.pth")
     args = ap.parse_args()
+    global FX
+    if args.fx:
+        FX = args.fx
+    seqs = [(rec, ROOT / "recordings" / rec / "frames", ROOT / "labels" / "ids" / f"{rec}.csv") for rec in args.recordings]
+    if args.frames:
+        if not (args.name and args.gt):
+            ap.error("--frames needs --name and --gt")
+        seqs.append((args.name, args.frames, args.gt))
+    if not seqs:
+        ap.error("no sequence given")
     args.out.mkdir(parents=True, exist_ok=True)
     torch.backends.cudnn.benchmark = True
     fc = SiamFCTracker(SiamFCNet.from_file(args.siamfc), device="cuda")
@@ -163,10 +180,10 @@ def main():
     sm = SiamMaskTracker(mnet, crop="torch", mask="window", fp16=True)
     summary_path = args.out / "summary.json"
     summary = json.loads(summary_path.read_text()) if summary_path.exists() else {}  # merged across runs
-    for rec in args.recordings:
+    for rec, frames_dir, gt_path in seqs:
         t_rec = time.perf_counter()
-        frames = sorted((ROOT / "recordings" / rec / "frames").glob("*.jpg"))
-        gt = read_gt(ROOT / "labels" / "ids" / f"{rec}.csv", len(frames))
+        frames = sorted(frames_dir.glob("*.jpg")) or sorted(frames_dir.glob("*.png"))
+        gt = read_gt(gt_path, len(frames))
         runners = [
             Runner("siamfc", fc, {"box": rpn_box}),
             Runner("siammask", sm, {"box": rpn_box,

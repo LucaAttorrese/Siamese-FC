@@ -15,6 +15,8 @@ Usage (from cuasp_siamfc/)::
     .venv/Scripts/python tools/replay_siamfc_source.py D:/ids_rec/empty_hall --empty-scene
     # override settings of the source
     .venv/Scripts/python tools/replay_siamfc_source.py <seq> --siamfc redetect_hz=2 verify_miss_limit=3 --detector conf_min=0.2
+    # SiamMask tracker network instead of SiamFC (proposal P7)
+    .venv/Scripts/python tools/replay_siamfc_source.py <seq> --tracker siammask
     # latency V5: DUT frames resized to the IDS camera size, paced at the camera rate, preloaded
     .venv/Scripts/python tools/replay_siamfc_source.py <dut video> --gt <gt> --resize 2040 1536 --fps 62.6 --preload --max-frames 1000
 
@@ -57,6 +59,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "control"))
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_SIAMFC = REPO / "pretrained" / "networks" / "baseline-conv5_gray_e100.pth"
+DEFAULT_SIAMMASK = REPO / "pretrained" / "siammask" / "SiamMask_VOT.pth"
 DEFAULT_DETECTOR = REPO / "runs" / "detector" / "yolo11s_uav_gray_1280_e40" / "weights" / "best.pt"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
@@ -306,6 +309,9 @@ def main() -> int:
     ap.add_argument("--calibration", type=Path, help="camera calibration YAML (else synthetic intrinsics)")
     ap.add_argument("--fx", type=float, default=2000.0, help="focal length of the synthetic intrinsics (px)")
     ap.add_argument("--siamfc-weights", type=Path, default=DEFAULT_SIAMFC)
+    ap.add_argument("--tracker", choices=("siamfc", "siammask"), default="siamfc",
+                    help="tracker network (CV_SIAMFC_TRACKER_BACKEND; siammask = proposal P7)")
+    ap.add_argument("--siammask-weights", type=Path, default=DEFAULT_SIAMMASK)
     ap.add_argument("--detector-weights", type=Path, default=DEFAULT_DETECTOR)
     ap.add_argument("--target-range", type=float, default=21.0, help="fixed camera depth Z (m)")
     ap.add_argument("--fps", type=float, default=50.0, help="replay rate (real time)")
@@ -355,7 +361,8 @@ def main() -> int:
         frames = _Prefetcher(frames)
 
     cfg: dict[str, Any] = {
-        "siamfc": {"weights_path": str(args.siamfc_weights), "target_range_m": float(args.target_range), **_parse_overrides(args.siamfc)},
+        "siamfc": {"weights_path": str(args.siamfc_weights), "target_range_m": float(args.target_range), "backend": args.tracker,
+                   "siammask_weights_path": str(args.siammask_weights), **_parse_overrides(args.siamfc)},
         "detector": {"weights_path": str(args.detector_weights), **_parse_overrides(args.detector)},
     }
     calibration = None

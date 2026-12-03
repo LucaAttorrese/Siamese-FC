@@ -5,6 +5,11 @@ and replaces the ArUco/PnP measurement with visual tracking of the drone itself.
 nothing changes: it produces the same ``CorrectionCandidate`` (pointing error in rad, laser
 frame) consumed by ``CameraApplicationService``, PBVS and the motor dispatcher.
 
+The tracker network is SiamFC by default. ``backend = "siammask"`` (proposal P7) loads SiamMask
+(``suncubes.siammask``, box only) instead; everything below, "SiamFC" included, applies to
+either backend, since the session only uses ``init``/``update`` and the centre, size, peak and
+APCE of the result. The confidence thresholds were tuned on SiamFC (V4, P6).
+
 Structure, each part testable on its own:
 - ``pixel_to_laser_angles``: target pixel -> undistort -> point at a fixed camera depth Z ->
   laser frame -> (d_az, d_po). There is no range measurement: Z is a configured constant
@@ -167,6 +172,9 @@ class SessionConfig:
             raise ValueError("acquire_min_score must be in [0, 1)")
 
 
+BACKENDS = ("siamfc", "siammask")
+
+
 @dataclass(frozen=True)
 class SiamFCSourceConfig:
     weights_path: str
@@ -178,10 +186,24 @@ class SiamFCSourceConfig:
     detector: Optional[DetectorConfig] = None
     confirmer: ConfirmerConfig = ConfirmerConfig()
     session: SessionConfig = SessionConfig()
+    # Tracker backend (proposal P7): "siamfc" (default) or "siammask". The state machine, detector,
+    # geometry and confidence formula are the same; only the tracker network changes. weights_path /
+    # weights_sha256 / params belong to SiamFC, the siammask_* fields to SiamMask.
+    backend: str = "siamfc"
+    siammask_weights_path: str = ""
+    siammask_weights_sha256: Optional[str] = None
+    siammask_fp16: bool = True  # CUDA only; batch norms are folded into the convolutions in any case
+    siammask_params: dict[str, Any] = field(default_factory=dict)  # SiamMaskParams overrides; empty = paper values
 
     def validate(self) -> None:
-        if not str(self.weights_path).strip():
+        if self.backend not in BACKENDS:
+            raise ValueError(f"siamfc.backend must be one of {BACKENDS}, got {self.backend!r}")
+        if self.backend == "siamfc" and not str(self.weights_path).strip():
             raise ValueError("siamfc.weights_path must be set")
+        if self.backend == "siammask" and not str(self.siammask_weights_path).strip():
+            raise ValueError("siamfc.siammask_weights_path must be set when backend is 'siammask'")
+        if self.siammask_weights_sha256 is not None and len(str(self.siammask_weights_sha256).strip()) != 64:
+            raise ValueError("siamfc.siammask_weights_sha256 must be a 64-character hex digest")
         z = float(self.target_range_m)
         if not (math.isfinite(z) and z > 0.0):
             raise ValueError("siamfc.target_range_m must be finite and > 0")
@@ -203,14 +225,16 @@ class SiamFCSourceConfig:
         """Build from the ``siamfc`` and ``detector`` dicts of the camera configuration.
 
         ``siamfc``: weights_path, weights_sha256, device, params, target_range_m,
-        bbox_offset_px, plus the ``SessionConfig`` fields. ``detector``: the
+        bbox_offset_px, backend, siammask_weights_path, siammask_weights_sha256,
+        siammask_fp16, siammask_params, plus the ``SessionConfig`` fields. ``detector``: the
         ``DetectorConfig`` fields, plus ``confirm_frames``, ``confirm_max_shift``,
         ``confirm_max_size_ratio``, ``confirm_max_gap_s``. Unknown keys are refused, so a
         misspelt setting cannot be silently ignored.
         """
         s, d = dict(siamfc or {}), dict(detector or {})
         session_keys = set(SessionConfig.__dataclass_fields__)
-        top_keys = {"weights_path", "weights_sha256", "device", "params", "target_range_m", "bbox_offset_px"}
+        top_keys = {"weights_path", "weights_sha256", "device", "params", "target_range_m", "bbox_offset_px", "backend",
+                    "siammask_weights_path", "siammask_weights_sha256", "siammask_fp16", "siammask_params"}
         unknown = set(s) - session_keys - top_keys
         if unknown:
             raise ValueError(f"unknown siamfc settings: {sorted(unknown)}")
@@ -224,11 +248,18 @@ class SiamFCSourceConfig:
         unknown = set(d) - det_keys - set(confirm_map)
         if unknown:
             raise ValueError(f"unknown detector settings: {sorted(unknown)}")
-        params = s.get("params") or {}
-        if isinstance(params, str):
-            if params.strip().lower() != "paper":
-                raise ValueError("siamfc.params must be 'paper' or a dict of SiamFCParams overrides")
-            params = {}
+        def paper_or_dict(key: str, what: str) -> dict[str, Any]:
+            value = s.get(key) or {}
+            if isinstance(value, str):
+                if value.strip().lower() != "paper":
+                    raise ValueError(f"siamfc.{key} must be 'paper' or a dict of {what} overrides")
+                value = {}
+            if not isinstance(value, dict):
+                raise ValueError(f"siamfc.{key} must be 'paper' or a dict of {what} overrides")
+            return dict(value)
+
+        params = paper_or_dict("params", "SiamFCParams")
+        siammask_params = paper_or_dict("siammask_params", "SiamMaskParams")
         offset = tuple(float(v) for v in (s.get("bbox_offset_px") or (0.0, 0.0)))
         if len(offset) != 2:
             raise ValueError("siamfc.bbox_offset_px must have 2 values")
@@ -237,8 +268,13 @@ class SiamFCSourceConfig:
             target_range_m=float(s.get("target_range_m", float("nan"))),
             weights_sha256=s.get("weights_sha256") or None,
             device=s.get("device") or None,
-            params=dict(params),
+            params=params,
             bbox_offset_px=offset,  # type: ignore[arg-type]
+            backend=str(s.get("backend", "siamfc") or "siamfc").strip().lower(),
+            siammask_weights_path=str(s.get("siammask_weights_path", "") or ""),
+            siammask_weights_sha256=s.get("siammask_weights_sha256") or None,
+            siammask_fp16=bool(int(s.get("siammask_fp16", True))),
+            siammask_params=siammask_params,
             detector=DetectorConfig(**{k: v for k, v in d.items() if k in det_keys}) if d.get("weights_path") else None,
             confirmer=ConfirmerConfig(**{confirm_map[k]: v for k, v in d.items() if k in confirm_map}),
             session=SessionConfig(**{k: v for k, v in s.items() if k in session_keys}),
@@ -696,7 +732,12 @@ class IdsSiamFCCorrectionSourceAdapter:
         self._calib_w = int(calib["image_width"])
         self._calib_h = int(calib["image_height"])
 
-        tracker = self._inj_tracker if self._inj_tracker is not None else self._load_tracker()
+        if self._inj_tracker is not None:
+            tracker = self._inj_tracker
+        elif self._src_cfg.backend == "siammask":
+            tracker = self._load_siammask_tracker()
+        else:
+            tracker = self._load_tracker()
         self._detector = self._inj_detector if self._inj_detector is not None else self._load_detector()
         self._session = SiamFCTrackingSession(tracker, DetectionConfirmer(self._src_cfg.confirmer), self._src_cfg.session)
         self._executor = (
@@ -961,6 +1002,39 @@ class IdsSiamFCCorrectionSourceAdapter:
         self._weights_info["siamfc"] = {"path": str(path), "sha256": digest, "device": device}
         return tracker
 
+    def _load_siammask_tracker(self) -> TrackerLike:
+        """SiamMask backend (P7): box only, crops on the device, FP16 on CUDA with the batch norms
+        folded (the configuration measured in step 0: 5.9 ms on 2040x1536 frames)."""
+        import dataclasses  # noqa: PLC0415
+
+        import torch  # noqa: PLC0415
+
+        from .siammask.net import fold_bn, load_siammask  # noqa: PLC0415
+        from .siammask.tracker import SiamMaskParams, SiamMaskTracker  # noqa: PLC0415
+
+        cfg = self._src_cfg
+        unknown = set(cfg.siammask_params) - {f.name for f in dataclasses.fields(SiamMaskParams)}
+        if unknown:
+            raise ValueError(f"unknown siammask_params: {sorted(unknown)}")
+        params = SiamMaskParams(**cfg.siammask_params)
+        path = Path(cfg.siammask_weights_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"SiamMask weights not found: {path}")
+        digest = sha256_file(path)
+        if cfg.siammask_weights_sha256 is not None and digest.lower() != str(cfg.siammask_weights_sha256).strip().lower():
+            raise ValueError(f"SiamMask weights SHA256 mismatch for {path}: {digest} != {cfg.siammask_weights_sha256}")
+        device = cfg.device or ("cuda" if torch.cuda.is_available() else "cpu")
+        fp16 = bool(cfg.siammask_fp16) and str(device).startswith("cuda")
+        net, report = load_siammask(str(path), device)  # torch.load(weights_only=True)
+        fold_bn(net)
+        tracker = SiamMaskTracker(net, params, device=device, crop="torch", mask=None, fp16=fp16)
+        blank = np.full((256, 256), 128, np.uint8)
+        tracker.init(blank, (128.0, 128.0), (32.0, 32.0))
+        tracker.update(blank)
+        self._weights_info["siammask"] = {"path": str(path), "sha256": digest, "device": f"{device}{' fp16' if fp16 else ''}",
+                                          "parameters_loaded": int(report["loaded"])}
+        return tracker
+
     def _load_detector(self) -> DroneDetector:
         from .siamfc.detector import UltralyticsDroneDetector  # noqa: PLC0415
 
@@ -1021,6 +1095,7 @@ class IdsSiamFCCorrectionSourceAdapter:
             "laser_axis_range_source": "fixed",
             "tile_state": obs.state,
             "tracking_backend": "siamfc",
+            "tracker_network": self._src_cfg.backend,  # "siamfc" or "siammask" (P7)
             "confidence": candidate.confidence,
             "z_m": candidate.z_m,
             "z_mode": "fixed",

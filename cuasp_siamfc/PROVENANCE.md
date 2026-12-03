@@ -169,11 +169,16 @@ These alter how the copied runtime behaves, not only what it is configured to do
   setting `CV_CUAS_DEBUG_VIDEO = 0`; `_draw_debug_frame(..., video=)`), enabled for a run by
   the single command-line option `--debug-video` (`_parse_command_line()`). C-UASP has no
   command line; nothing else is read from it.
+  2026-12-03 (P7 step 1): `_SIAMFC_SETTING_KEYS` routes the tracker-network settings
+  (`CV_SIAMFC_TRACKER_BACKEND`, `CV_SIAMMASK_*`) to the source; the banner prints the tracker
+  network and the weights of the selected one.
 - `control/suncubes/camera.py`: `_build_source()` routes `provider_mode == "ids_siamfc"` to
   `suncubes.siamfc_source.IdsSiamFCCorrectionSourceAdapter` (lazy import); comment on the
   modes in `CameraConfig`. Nothing else changes in this file.
 - `control/suncubes/settings.py`: `CV_TARGET_TRACKER`, `CV_SIAMFC_*`, `CV_DETECTOR_*`
-  settings and their checks in `validate()` (plus behaviour change 2 above).
+  settings and their checks in `validate()` (plus behaviour change 2 above). 2026-12-03:
+  `CV_SIAMFC_TRACKER_BACKEND` (default `"siamfc"`, so behaviour is unchanged) and
+  `CV_SIAMMASK_WEIGHTS_PATH/_SHA256`, `CV_SIAMMASK_FP16`, `CV_SIAMMASK_PARAMS` (proposal P7).
 - `pyproject.toml`: `siamfc` extra (torch, torchvision, scipy, ultralytics) and comments.
 - `tests/test_camera_config_routing.py`: the original ArUco tests run with
   `TARGET_TRACKER = "aruco"` and assert the same things; SiamFC tests added.
@@ -181,6 +186,7 @@ These alter how the copied runtime behaves, not only what it is configured to do
   tests are unchanged.
 
 New files (not copies): `control/suncubes/siamfc_source.py`, `control/suncubes/siamfc/`,
+`control/suncubes/siammask/` (port of SiamMask, MIT), `tests/test_siammask_backend.py`,
 `tools/`, the other `tests/test_siamfc_*`, `tests/test_eval_detector.py`,
 `tests/test_replay_tool.py`, `tests/test_train_detector_stop.py`,
 `tests/test_cuasp_siamfc_e2e.py`, `tests/test_motor_dispatcher_stop_order.py`,

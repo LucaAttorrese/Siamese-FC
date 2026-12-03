@@ -668,6 +668,86 @@ Alternativa più leggera da tenere presente: SiamRPN++ con MobileNetV2 (pysot).
 - **Limite della misura**: senza la verifica a 5 Hz il confronto è più duro del runtime. Nel replay completo SiamFC arriva a 0,35 mrad di mediana perché la verifica corregge le derive; il guadagno reale nel sistema si misura solo con i passi 1–2. Non cambia la causa principale dei frame persi (detector prima dell'aggancio).
 - **Esito del passo 0**: entrambe le condizioni sono soddisfatte (latenza nel budget con il solo box, registrazioni critiche migliori). I passi 1–2 aspettano la decisione dell'utente.
 
+**Controllo aggiuntivo sui video simulati e sulle registrazioni reali del 30/11** (2026-12-03, branch `siamMask-python`, chiesto dall'utente prima di decidere il passo 1).
+- **Dati e protocollo.** Stesso protocollo del passo 0: solo tracker, inizializzazione dalla ground truth, nessun detector né verifica.
+- **Strumento.** `compare_ids.py` accetta ora `--name/--frames/--gt/--fx` per sequenze fuori da `recordings/`. Risultati in `runs/siammask_sim/`: `summary.json`, `log.txt` e CSV per sequenza.
+- **Sequenze.**
+  - Quattro simulazioni con la propria ground truth.
+  - Le due registrazioni reali del Mavic a 21,3 m del 2026-11-30, con la ground truth per differenza con lo sfondo di `runs/sim_vs_real_mavic_21m/`. Non sono tra le 29 del passo 0.
+  - Delle prove V8 del 2026-12-02 non ci sono frame salvati: c'è solo il video di debug con i box disegnati.
+
+| Sequenza (box vero) | SiamFC: IoU, errore px (mediana/p90), scarto | SiamMask box RPN | SiamMask box della maschera |
+|---|---|---|---|
+| Drone 1,5 m a 1 km, 10 m/s (36x12) | **0,83, 0,7/1,2**, (+0,4, −0,3) | 0,72, 2,1/3,2, (+0,6, +0,1) | 0,82, 1,5/2,9 |
+| Phantom 3 a 1 km, camera ferma (41x21) | 0,77, 2,4/3,9, (+1,5, +1,7) | **0,84, 0,8/1,7**, (0, −0,2) | 0,89, 2,8/3,6 |
+| Phantom 3, camera in movimento, 100 frame | 0,48, 9,1/11,5, (−5,2, +7,5) | 0,55, 7,8/10,0, (−1,8, +7,5) | **0,87, 1,8/2,5** |
+| Phantom 3, camera in movimento e turbolenza, 4178 frame | 0,65, 4,8/9,2, (+4,0, −2,2) | **0,84, 1,3/2,3**, (+0,8, +0,8) | 0,81, 1,8/2,9 |
+| Mavic reale a 21 m, stazionario (circa 266 px) | **0,95**, 3,2/4,9, (+3,0, +0,8) | 0,90, **2,0/3,1**, (+0,3, −1,5) | 0,88, 4,6/6,1 |
+| Mavic reale a 21 m, in movimento | 0,50, 24,3/31,2, (−5,0, **−23,2**); 57 frame in deriva | **0,80, 5,3/11,8**, (+2,0, −3,0); 0 in deriva | 0,87, 5,5/12,8 |
+
+Nessun fallimento in nessuna sequenza, per entrambi i tracker. SiamMask con la maschera nella sua finestra: 7,7–8,5 ms; il solo box resta circa 5,9 ms, come nel passo 0.
+
+**Lettura**
+- **Bersaglio molto piccolo (36x12 px): SiamFC è migliore.** SiamMask ha errore 2,1 px contro 0,7, anche se senza fallimenti. È il limite atteso della griglia a passo 8 contro 4. Il box della maschera recupera in parte (1,5 px). A 1 km con un teleobiettivo è un caso reale: da tenere presente.
+- **Turbolenza: SiamMask elimina lo scivolamento di SiamFC** (+4 px a destra, lo stesso visto nella replica completa, dove la verifica non lo corregge): scarto 0,8 px.
+- **Mavic reale in movimento: il box di SiamFC scivola verso l'alto del drone di 23 px** di mediana, come in B1 r2; SiamMask resta centrato. Nel runtime la verifica del detector corregge solo quando l'IoU scende sotto 0,5 (`reinit_iou`), quindi parte di questo scarto passa al puntamento.
+- **Camera in movimento (100 frame a circa 2 fps, salti grandi):** i box di SiamFC e quello RPN di SiamMask sono più grandi del drone ed estesi verso il basso (verificato sulle immagini). Il box della maschera è quasi esatto.
+- **Il box della maschera non è sempre migliore:** è peggiore sul Phantom a camera ferma (−2,7 px in y) e sul Mavic stazionario (4,6 contro 2,0 px). Resta valida la scelta del passo 0, solo box RPN, con la maschera eventualmente da valutare.
+
+**Passo 1 (integrazione) fatto il 2026-12-03** (approvato dall'utente lo stesso giorno, branch `siamMask-python`).
+- **Impostazioni** in `settings.py`:
+  - `CV_SIAMFC_TRACKER_BACKEND`: `"siamfc"` (**default, invariato**) o `"siammask"`;
+  - `CV_SIAMMASK_WEIGHTS_PATH` e `_SHA256` (controllo dell'hash all'avvio);
+  - `CV_SIAMMASK_FP16 = 1`;
+  - `CV_SIAMMASK_PARAMS = "paper"`.
+- **Codice.**
+  - `control/suncubes/siammask/` (`net.py` con `fold_bn`, `tracker.py`), copia del passo 0.
+  - `siamfc_source.py`: campi `backend` e `siammask_*` di `SiamFCSourceConfig`, con validazione; `_load_siammask_tracker()` (solo box, crop sulla GPU, FP16 su CUDA, `weights_only=True`).
+  - Macchina a stati, detector, geometria e formula della confidenza invariati.
+- **Contorno.**
+  - `cuasp.py`: instradamento delle impostazioni; il banner mostra il tracker e i pesi in uso; la finestra di debug scrive "SiamMask" o "SiamFC" (`tracker_network` nello snapshot); il registro per frame riporta `backend` nel `.json`.
+  - `tools/replay_siamfc_source.py`: opzioni `--tracker siammask` e `--siammask-weights`.
+- **Documentazione:** README ("Optional tracker network: SiamMask", licenze, struttura), `PROVENANCE.md`, README dell'esperimento.
+- **Test:** `tests/test_siammask_backend.py` (20 test: configurazione, impostazioni, BN fuse equivalenti, rete casuale sul formato Mono8, pesi veri con hash giusto e sbagliato, tracking di una patch sintetica); test di instradamento estesi. Suite: **353 passati**, 3 falliti come prima della modifica: quello noto più i due dovuti alle impostazioni `V8 TEMPORARY` (guadagno 0,75 e limite 1°).
+
+**Prova della sorgente completa** (detector, verifiche e macchina a stati, replay in tempo reale; `runs/siammask_step1_smoke/`; impostazioni attuali tranne il tracker; per il drone a 1 km anche `confirm_max_shift=1.5`, altrimenti non aggancia nessuno dei due):
+
+| Sequenza | Frame affidabili SiamFC / SiamMask | Errore del centro (px, mediana/p90) SiamFC → SiamMask | Confidenza (mediana / p5) SiamFC → SiamMask | Correzioni dalla verifica |
+|---|---|---|---|---|
+| Mavic reale in movimento | 3748 / 3748 su 3757 | 12,4/19,5 → **7,9/13,6** (0,51 → 0,33 mrad) | 0,86/0,63 → 0,98/0,91 | 1 → 0 |
+| Mavic reale stazionario | 3747 / 3748 | 6,2/8,0 → **3,3/5,2** (0,26 → 0,14 mrad) | 1,00/0,97 → 1,00/1,00 | 0 → 0 |
+| Simulazione con turbolenza | 4174 / 4174 su 4178 | 3,2/6,2 → **1,9/3,0** | 0,79/0,54 → 1,00/0,94 | 1 → 0 |
+| Drone a 1 km (36x12 px) | 296 / 296 su 300 | **1,0/1,6** → 2,1/3,0 | 1,00/0,97 → 1,00/0,96 | 0 → 0 |
+
+- Nessun frame sbagliato in nessuna replica. L'unico frame "drone assente" di SiamMask (stazionario, frame 9) è il drone vero un frame prima dell'inizio della ground truth.
+- Tempo di `read_candidate`: mediana 7,0–7,1 ms contro 6,7–6,9, p99 13–18 contro 12–20 ms.
+- **La confidenza di SiamMask è più alta e più stabile** (p5 0,91–1,00). Con `lost_conf` 0,25 e `recover_conf` 0,35, tarati su SiamFC, va verificato nel passo 2 che scenda abbastanza quando il tracker deriva o il drone esce. Nel passo 0 la separazione tra frame buoni e in deriva era buona (AUC 0,85), ma su soglie non tarate.
+- **Passo 2 (misura V4 completa e ritaratura delle soglie): non ancora approvato.**
+
+**Passo 2 — piano pronto, da far approvare all'utente prima di lanciarlo** (preparato il 2026-12-03)
+1. **Replay V4 con SiamMask.** Script pronto `runs/v4_siammask/run_siammask.sh`, ricalcato su `runs/v4_acq/run_acq.sh`.
+   - Impostazioni attuali (aggancio 0,5 / 2, P6 0,35 / 8 px), calibrazione `_x_test`, 62,6 fps in tempo reale, `--tracker siammask`.
+   - Copre le 29 registrazioni etichettate (`runs/v4_p6/all_list.txt`) e i 16 spezzoni di scena vuota (`runs/v4_acq/empty_list.txt`).
+   - Circa 100 000 frame: **35–40 minuti**, qualche decina di MB. Non lanciarlo mentre l'utente registra.
+   - Lancio da `cuasp_siamfc/`, in background con un controllo che si fermi anche in caso di errore (lo script si interrompe da solo dopo due fallimenti di fila):
+     `bash ../runs/v4_siammask/run_siammask.sh > ../runs/v4_siammask/run.log 2>&1`
+2. **Riepilogo e confronto con SiamFC** a parità di impostazioni (riferimento `runs/v4_acq_t050_k2`, 2026-11-19):
+   - `.venv/Scripts/python tools/v4_report.py ../runs/v4_siammask --empty ../runs/v4_siammask/empty --out ../runs/v4_siammask/report.json`
+   - `.venv/Scripts/python tools/v4_report.py ../runs/v4_acq_t050_k2 --empty ../runs/v4_acq_t050_k2/empty`
+   - Da confrontare:
+     - frame e episodi pericolosi;
+     - falsi allarmi sulla scena vuota;
+     - copertura, totale e senza i frame al bordo;
+     - errore in mrad;
+     - tempi di aggancio, riaggancio e uscita;
+     - correzioni dalla verifica.
+3. **Controllo delle soglie di confidenza.** Sono tarate su SiamFC (`CV_SIAMFC_LOST_CONF` 0,25, `CV_SIAMFC_RECOVER_CONF` 0,35, `CV_SIAMFC_CONF_MIN` 0,15). Con SiamMask la confidenza durante il tracking ha p5 0,91–1,00, quindi va guardato:
+   - il valore della confidenza nei frame in deriva (IoU < 0,3) e nelle uscite dal campo;
+   - se le perdite scattano ancora in tempo, senza episodi pericolosi in più;
+   - se servono, varianti di `lost_conf` e `recover_conf` per SiamMask (`--siamfc lost_conf=... recover_conf=...`), come per P6. Le soglie scelte potrebbero dover diventare per tracker: oggi sono una sola coppia di impostazioni.
+4. **Decisione dell'utente:** tenere SiamFC di default o passare a SiamMask (`CV_SIAMFC_TRACKER_BACKEND`), con le eventuali soglie nuove. Poi una prova dal vivo a motori spenti (come V7) prima di qualsiasi prova a motori accesi.
+- **Da tenere presente:** sul drone piccolo a 1 km (36x12 px) SiamMask è meno preciso di SiamFC; le registrazioni V4 sono tutte a circa 21 m.
+
 ## Ordine di esecuzione (sul PC di training, RTX 5060 Laptop)
 
 1. ✅ Setup secondo `cuasp_siamfc/README.md` (venv cu130 con Python 3.13, pesi, test, `bench_siamfc.py`) e registrazione della latenza V5 (2026-11-06).

@@ -141,6 +141,10 @@ SIAMFC_CONF_MIN = float(getattr(settings, "CV_SIAMFC_CONF_MIN", 0.15))
 # siamfc_source.SiamFCSourceConfig.from_dicts(). Weight paths are resolved
 # separately (relative to cuasp_siamfc/).
 _SIAMFC_SETTING_KEYS = {
+    "backend": "CV_SIAMFC_TRACKER_BACKEND",
+    "siammask_weights_sha256": "CV_SIAMMASK_WEIGHTS_SHA256",
+    "siammask_fp16": "CV_SIAMMASK_FP16",
+    "siammask_params": "CV_SIAMMASK_PARAMS",
     "weights_sha256": "CV_SIAMFC_WEIGHTS_SHA256",
     "device": "CV_SIAMFC_DEVICE",
     "params": "CV_SIAMFC_PARAMS",
@@ -361,6 +365,11 @@ def _draw_cross(cv2_mod, img, x: int, y: int, size: int, color, thickness: int) 
     cv2_mod.line(img, (x, y - size), (x, y + size), color, thickness, cv2_mod.LINE_AA)
 
 
+def _tracker_label(snapshot: dict[str, Any]) -> str:
+    """Name of the tracker network for the debug window (P7: SiamFC or SiamMask)."""
+    return "SiamMask" if snapshot.get("tracker_network") == "siammask" else "SiamFC"
+
+
 def _draw_debug_frame(
     cv2_mod,
     correction: CameraCorrection,
@@ -409,7 +418,7 @@ def _draw_debug_frame(
         color = {"tracking": (0, 255, 0), "lost": (0, 165, 255)}.get(state, (0, 0, 255))
         x0, y0, bw, bh = (float(v) for v in siamfc_box)
         cv2_mod.rectangle(vis, (int(x0), int(y0)), (int(x0 + bw), int(y0 + bh)), color, 2, cv2_mod.LINE_AA)
-        cv2_mod.putText(vis, f"SiamFC {state} conf={_format_finite(snapshot.get('siamfc_score'), precision=2)}",
+        cv2_mod.putText(vis, f"{_tracker_label(snapshot)} {state} conf={_format_finite(snapshot.get('siamfc_score'), precision=2)}",
                         (int(x0), int(y0 + bh) + 18), cv2_mod.FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv2_mod.LINE_AA)
 
     # Pointing references, drawn under the PBVS target marker: the frame's own
@@ -494,7 +503,7 @@ def _draw_debug_frame(
         state = str(snapshot.get("tracker_state", ""))
         cv2_mod.putText(
             vis,
-            f"SiamFC state={state} conf={_format_finite(snapshot.get('siamfc_score'), precision=3)} "
+            f"{_tracker_label(snapshot)} state={state} conf={_format_finite(snapshot.get('siamfc_score'), precision=3)} "
             f"Z fixed={_format_finite(snapshot.get('laser_axis_range_m'), ' m', 2)} "
             f"detections={len(snapshot.get('detections') or [])}",
             (10, y), cv2_mod.FONT_HERSHEY_SIMPLEX, 0.58,
@@ -1135,9 +1144,9 @@ def _siamfc_source_dicts() -> tuple[dict[str, Any], dict[str, Any]]:
             if not hasattr(settings, name):
                 continue  # keep the dataclass default
             value = getattr(settings, name)
-            if key in ("weights_sha256", "device"):
+            if key in ("weights_sha256", "device", "siammask_weights_sha256"):
                 value = str(value or "").strip() or None
-            elif key == "fp16":
+            elif key in ("fp16", "siammask_fp16"):
                 value = bool(int(value))
             elif key == "bbox_offset_px":
                 value = tuple(float(v) for v in value)
@@ -1145,6 +1154,8 @@ def _siamfc_source_dicts() -> tuple[dict[str, Any], dict[str, Any]]:
         return out
 
     siamfc = {"weights_path": _resolve_repo_path(getattr(settings, "CV_SIAMFC_WEIGHTS_PATH", "")), **collect(_SIAMFC_SETTING_KEYS)}
+    if hasattr(settings, "CV_SIAMMASK_WEIGHTS_PATH"):
+        siamfc["siammask_weights_path"] = _resolve_repo_path(settings.CV_SIAMMASK_WEIGHTS_PATH)
     detector = {"weights_path": _resolve_repo_path(getattr(settings, "CV_DETECTOR_WEIGHTS_PATH", "")), **collect(_DETECTOR_SETTING_KEYS)}
     return siamfc, detector
 
@@ -1274,7 +1285,14 @@ async def main() -> None:
             f"target tracker: SIAMFC (provider_mode=ids_siamfc) fixed_range_z={float(siamfc_cfg['target_range_m']):.2f}m "
             f"(no range sensor: parallax error grows as |1/Z_true - 1/Z|)"
         )
-        print(f"siamfc weights:   {siamfc_cfg['weights_path']} (expected sha256={siamfc_cfg.get('weights_sha256') or 'not checked'})")
+        backend = str(siamfc_cfg.get("backend") or "siamfc")
+        print(f"tracker network:  {backend.upper()}" + ("" if backend == "siamfc" else
+                                                         " (proposal P7: confidence thresholds tuned on SiamFC, not yet re-measured)"))
+        if backend == "siammask":
+            print(f"siammask weights: {siamfc_cfg['siammask_weights_path']} "
+                  f"(expected sha256={siamfc_cfg.get('siammask_weights_sha256') or 'not checked'})")
+        else:
+            print(f"siamfc weights:   {siamfc_cfg['weights_path']} (expected sha256={siamfc_cfg.get('weights_sha256') or 'not checked'})")
         print(f"detector weights: {detector_cfg['weights_path']} (expected sha256={detector_cfg.get('weights_sha256') or 'not checked'})")
     else:
         print(f"target tracker: ARUCO markers ids={ARUCO_IDS} dict={ARUCO_DICT_NAME} size_m={ARUCO_MARKER_SIZE_M}")

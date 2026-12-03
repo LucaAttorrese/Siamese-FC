@@ -1,7 +1,9 @@
 # SiamMask feasibility study (proposal P7, step 0)
 
-Not used by the runtime: `control/` does not import anything from here. SiamFC stays the tracker
-of the `ids_siamfc` source. See `../../../PLAN.md`, "Proposta P7".
+Not used by the runtime: `control/` does not import anything from here. Since step 1
+(2026-12-03) the runtime has its own copy of `net.py` (with `fold_bn`) and `tracker.py` in
+`control/suncubes/siammask/`, selected with `CV_SIAMFC_TRACKER_BACKEND = "siammask"`; SiamFC stays
+the default. See `../../../PLAN.md`, "Proposta P7".
 
 ## Provenance
 

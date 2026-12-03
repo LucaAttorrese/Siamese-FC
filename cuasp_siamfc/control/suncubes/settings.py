@@ -311,6 +311,19 @@ CV_SIAMFC_WEIGHTS_SHA256 = "d858fec57757d1fa6eb5c9c3163b826d0337298aa91f68247bf9
 CV_DETECTOR_WEIGHTS_PATH = "../runs/detector/yolo11s_uav_gray_1280_e40/weights/best.pt"
 CV_DETECTOR_WEIGHTS_SHA256 = "3a7c173244899df1ac5185916cbb8196bd0959b3d5626acc9f9cc3976d8040d5"
 
+# Tracker network of the ids_siamfc source (proposal P7 in PLAN.md, step 1, 2026-12-03):
+# "siamfc" (default, the validated V4/V7/V8 configuration) or "siammask" (SiamMask, box only,
+# FP16 with folded batch norms; same state machine, detector and geometry). The CV_SIAMFC_*
+# confidence thresholds below were tuned on SiamFC: with "siammask" they still have to be
+# re-measured (P7 step 2). CV_SIAMFC_DEVICE applies to both networks.
+CV_SIAMFC_TRACKER_BACKEND = "siamfc"
+# SiamMask_VOT.pth from https://www.robots.ox.ac.uk/~qwang/SiamMask_VOT.pth (MIT License),
+# hash checked on download (experiments/siammask/README.md). Loaded with weights_only=True.
+CV_SIAMMASK_WEIGHTS_PATH = "../pretrained/siammask/SiamMask_VOT.pth"
+CV_SIAMMASK_WEIGHTS_SHA256 = "3fea9718e56af5c5c42f817ab194d487e66f816398f34a640a962333dd4c0e94"
+CV_SIAMMASK_FP16 = 1  # 1 = FP16 on CUDA (5.9 ms in P7 step 0), 0 = FP32 (7.3 ms)
+CV_SIAMMASK_PARAMS = "paper"  # "paper" (SiamMask config_vot.json) or a dict of SiamMaskParams overrides
+
 # SiamFC tracker.
 CV_SIAMFC_DEVICE = ""  # "" = cuda when available, else cpu
 CV_SIAMFC_PARAMS = "paper"  # "paper" (CFNet Table 2) or a dict of SiamFCParams overrides (from V4b)
@@ -535,10 +548,16 @@ def validate() -> None:
     # checked (existence, SHA256) when the camera source starts.
     if CV_TARGET_TRACKER not in {"aruco", "siamfc"}:
         errors.append(f"CV_TARGET_TRACKER must be 'aruco' or 'siamfc', got {CV_TARGET_TRACKER!r}")
-    for name in ("CV_SIAMFC_WEIGHTS_PATH", "CV_DETECTOR_WEIGHTS_PATH"):
+    if CV_SIAMFC_TRACKER_BACKEND not in {"siamfc", "siammask"}:
+        errors.append(f"CV_SIAMFC_TRACKER_BACKEND must be 'siamfc' or 'siammask', got {CV_SIAMFC_TRACKER_BACKEND!r}")
+    for name in ("CV_SIAMFC_WEIGHTS_PATH", "CV_DETECTOR_WEIGHTS_PATH", "CV_SIAMMASK_WEIGHTS_PATH"):
         if not isinstance(globals()[name], str) or not globals()[name].strip():
             errors.append(f"{name} must be a non-empty path string")
-    for name in ("CV_SIAMFC_WEIGHTS_SHA256", "CV_DETECTOR_WEIGHTS_SHA256"):
+    if CV_SIAMMASK_FP16 not in (0, 1) or isinstance(CV_SIAMMASK_FP16, float):
+        errors.append(f"CV_SIAMMASK_FP16 must be 0 or 1, got {CV_SIAMMASK_FP16!r}")
+    if not (CV_SIAMMASK_PARAMS == "paper" or isinstance(CV_SIAMMASK_PARAMS, dict)):
+        errors.append("CV_SIAMMASK_PARAMS must be 'paper' or a dict of SiamMaskParams overrides")
+    for name in ("CV_SIAMFC_WEIGHTS_SHA256", "CV_DETECTOR_WEIGHTS_SHA256", "CV_SIAMMASK_WEIGHTS_SHA256"):
         value = globals()[name]
         if not isinstance(value, str) or (value and (len(value) != 64 or any(c not in "0123456789abcdefABCDEF" for c in value))):
             errors.append(f"{name} must be '' or a 64-character hex SHA256, got {value!r}")

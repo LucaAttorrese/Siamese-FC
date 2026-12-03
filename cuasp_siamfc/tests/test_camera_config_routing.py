@@ -118,12 +118,12 @@ def test_siamfc_camera_config_shape(cuasp):
 
 
 def test_every_siamfc_setting_reaches_the_source_configuration(cuasp):
-    """No CV_SIAMFC_* / CV_DETECTOR_* setting may be silently ignored."""
+    """No CV_SIAMFC_* / CV_DETECTOR_* / CV_SIAMMASK_* setting may be silently ignored."""
     from suncubes import settings
     from suncubes.siamfc_source import SiamFCSourceConfig
-    names = {n for n in dir(settings) if n.startswith(("CV_SIAMFC_", "CV_DETECTOR_"))}
+    names = {n for n in dir(settings) if n.startswith(("CV_SIAMFC_", "CV_DETECTOR_", "CV_SIAMMASK_"))}
     mapped = set(cuasp._SIAMFC_SETTING_KEYS.values()) | set(cuasp._DETECTOR_SETTING_KEYS.values())
-    mapped |= {"CV_SIAMFC_WEIGHTS_PATH", "CV_DETECTOR_WEIGHTS_PATH", "CV_SIAMFC_CONF_MIN"}  # handled separately
+    mapped |= {"CV_SIAMFC_WEIGHTS_PATH", "CV_DETECTOR_WEIGHTS_PATH", "CV_SIAMMASK_WEIGHTS_PATH", "CV_SIAMFC_CONF_MIN"}  # handled separately
     assert names == mapped
     c = SiamFCSourceConfig.from_dicts(*cuasp._siamfc_source_dicts())
     c.validate()
@@ -145,6 +145,9 @@ def test_replay_defaults_match_the_runtime_settings(cuasp):
     assert runtime.session == replay.session
     assert runtime.confirmer == replay.confirmer
     assert (runtime.params, runtime.bbox_offset_px) == (replay.params, replay.bbox_offset_px)
+    # tracker network: the replay passes --tracker (default "siamfc") and the dataclass defaults for the rest
+    assert runtime.backend == replay.backend == "siamfc"
+    assert (runtime.siammask_fp16, runtime.siammask_params) == (replay.siammask_fp16, replay.siammask_params)
     assert runtime.target_range_m == replay.target_range_m == settings.CV_SIAMFC_TARGET_RANGE_M
     ignore = {"weights_path", "weights_sha256", "device"}  # identity of the file / device choice, not behaviour
     rt = {k: v for k, v in dataclasses.asdict(runtime.detector).items() if k not in ignore}

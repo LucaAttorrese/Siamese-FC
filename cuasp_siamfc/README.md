@@ -404,11 +404,44 @@ Differences from the original SiamFC that the port follows (reference code:
 - hyper-parameters from CFNet `run_baseline5_evaluation.m` (paper Table 2): scaleStep
   1.0470, scalePenalty 0.9825, scaleLR 0.68, wInfluence 0.175, zLR 0.0102, responseUp 8.
 
+## Optional tracker network: SiamMask (proposal P7)
+
+`CV_SIAMFC_TRACKER_BACKEND = "siammask"` in `control/suncubes/settings.py` replaces the SiamFC
+network of the `ids_siamfc` source with **SiamMask** (Q. Wang, L. Zhang, L. Bertinetto, W. Hu,
+P. H. S. Torr, *Fast Online Object Tracking and Segmentation: A Unifying Approach*, CVPR 2019;
+<https://github.com/foolwood/SiamMask>, MIT License). **The default stays `"siamfc"`**: SiamFC is the
+configuration validated in V4/V7/V8, and the confidence thresholds (`CV_SIAMFC_LOST_CONF`,
+`CV_SIAMFC_RECOVER_CONF`, ...) were tuned on it. With SiamMask they still have to be re-measured
+(PLAN.md, P7 step 2).
+
+- Code: `control/suncubes/siammask/` (`net.py`, `tracker.py`), copied from the feasibility study in
+  `experiments/siammask/` (P7 step 0), which keeps the faithful-path checks and benchmarks.
+- What changes: only the tracker network. The state machine, detector, verification, geometry,
+  gating, PBVS and the confidence formula (`sqrt(peak/peak_ref * APCE/APCE_ref)`) are the same.
+  The SiamMask peak is the foreground probability of the chosen anchor.
+- Configuration used at run time (the one measured in step 0): RPN box only, no mask (the mask did
+  not improve the aim point and costs 3-4 ms); crops on the GPU; batch norms folded into the
+  convolutions; FP16 on CUDA (`CV_SIAMMASK_FP16 = 1`). Update 5.9 ms on 2040x1536 frames, like SiamFC.
+- Weights: `SiamMask_VOT.pth` (siammask_sharp, VOT setting) from
+  <https://www.robots.ox.ac.uk/~qwang/SiamMask_VOT.pth>, 101 533 952 B, SHA256
+  `3fea9718e56af5c5c42f817ab194d487e66f816398f34a640a962333dd4c0e94`, in `../pretrained/siammask/`
+  (gitignored). Loaded with `torch.load(weights_only=True)`: no code from the file is executed (the
+  few numpy types of the 2019 pickle are allow-listed, see `net.py`). The start-up refuses a file
+  whose hash differs from `CV_SIAMMASK_WEIGHTS_SHA256`.
+- Hyper-parameters: `config_vot.json` of the original (`CV_SIAMMASK_PARAMS = "paper"`), or a dict of
+  `SiamMaskParams` overrides; unknown names are refused.
+- Replay: `tools/replay_siamfc_source.py <seq> --tracker siammask [--siammask-weights PATH]`.
+- Known limit (P7 checks of 2026-12-03): on very small targets (36x12 px, simulated drone at 1 km)
+  SiamMask is less precise than SiamFC (centre error 2.1 against 0.7 px), because of its stride-8
+  score map (SiamFC: 4). On the IDS recordings at 21 m and on the other simulations it drifts much
+  less than SiamFC.
+
 ## Licences of third-party components
 
 | Component | Licence | Notes |
 |---|---|---|
 | CFNet / SiamFC reference code and weights | See the CFNet and siamese-fc repositories | Weights downloaded from the authors' FTP |
+| SiamMask code (ported in `control/suncubes/siammask/`) and `SiamMask_VOT.pth` weights | MIT, Copyright (c) 2019 Qiang Wang | Optional tracker network (P7); copyright notice kept in the ported files |
 | Ultralytics (`ultralytics`, YOLO11) — drone detector | **AGPL-3.0** | Accepted for system validation (decision of 2026-11-06). Using it in a product that is not released as open source requires an Ultralytics Enterprise licence, or a detector under a permissive licence (for example YOLOX / RT-DETR, Apache-2.0 in their original implementations). |
 | DUT-Anti-UAV, Anti-UAV300 datasets | Research datasets, see their repositories | Used for training and validation only |
 
@@ -490,10 +523,12 @@ tools/v4_report.py            new: V4 summary of replays against the labels (saf
                               without border frames, clipped IoU, mrad error, lock/re-lock/exit times)
 ../labels/ids/                IDS labels (edge coordinates; read by replay_siamfc_source.py --gt)
 control/suncubes/siamfc_source.py  new: ids_siamfc camera correction source (SiamFC + detector)
+control/suncubes/siammask/    new: optional SiamMask tracker network (P7), CV_SIAMFC_TRACKER_BACKEND
+experiments/siammask/         new: SiamMask feasibility study (P7 step 0; not imported by the runtime)
 control/cuasp.py, suncubes/   copies of C-UASP (integration changes go here)
 calibration/                  copies of the C-UASP calibration YAMLs (read-only)
 tests/                        copied C-UASP tests + new SiamFC tests
-../pretrained/                SiamFC weights (gitignored)
+../pretrained/                SiamFC and SiamMask weights (gitignored)
 ../datasets/                  datasets + MANIFEST.md (data gitignored)
 ../runs/                      training outputs (gitignored)
 ```

@@ -188,6 +188,22 @@ Sono documentate in `PROVENANCE.md` (cambiamenti di comportamento 3–5) e nel R
         - Solo box, FP16 con batch norm fuse: 5,9 ms, come SiamFC anche con YOLO in parallelo.
         - Solo tracker sulle 29 registrazioni: fallimenti 13 → 1, deriva 6124 → 284 frame, errore 0,71 → 0,32 mrad, AUC della confidenza 0,54 → 0,85. Senza la verifica, quindi più duro del runtime.
         - I passi 1–2 (integrazione, misura V4) non sono approvati.
+        - **Branch `siamMask-python`** creato il 2026-12-03 da `e4e7539` (operazione git fatta da Claude con permesso esplicito dell'utente, solo per quella volta) per lavorare su SiamMask.
+        - **Controllo sui simulati e sul reale del 30/11 fatto il 2026-12-03** (`runs/siammask_sim/`, tabella in PLAN, "Proposta P7"; `compare_ids.py` ora accetta `--name/--frames/--gt/--fx`). Solo tracker, 0 fallimenti per entrambi:
+          - drone piccolo a 1 km (36x12 px): **SiamFC migliore** (0,7 contro 2,1 px), per il passo 8 di SiamMask;
+          - turbolenza: SiamMask elimina lo scivolamento di +4 px di SiamFC;
+          - Mavic reale in movimento: SiamFC scivola verso l'alto di 23 px, SiamMask resta centrato (5 px);
+          - nelle altre sequenze SiamMask uguale o migliore; il box della maschera non è sempre migliore del box RPN.
+        - **Passo 1 (integrazione) fatto il 2026-12-03** (approvato dall'utente), sul branch `siamMask-python`, non committato:
+          - `CV_SIAMFC_TRACKER_BACKEND = "siamfc"` (default invariato) o `"siammask"`; `CV_SIAMMASK_WEIGHTS_PATH/_SHA256/_FP16/_PARAMS`;
+          - codice in `control/suncubes/siammask/`; replay con `--tracker siammask`; test `tests/test_siammask_backend.py`;
+          - suite 353 passati + 3 falliti: il noto più due per le impostazioni `V8 TEMPORARY`.
+          - Sorgente completa (`runs/siammask_step1_smoke/`): Mavic reale in movimento 0,51 → 0,33 mrad, stazionario 0,26 → 0,14 mrad; turbolenza 3,2 → 1,9 px; drone a 1 km 1,0 → 2,1 px (peggio). Stessa copertura, 0 frame sbagliati.
+          - La confidenza di SiamMask è più alta (p5 0,91–1,00): le soglie tarate su SiamFC vanno riverificate nel passo 2, che non è approvato.
+        - **▶ PROSSIMO PASSO quando l'utente riprende: passo 2 di P7**, piano completo in PLAN, "Passo 2 — piano pronto".
+          - Chiedere l'approvazione e confermare che l'utente non stia registrando.
+          - Lanciare in background `runs/v4_siammask/run_siammask.sh` (29 registrazioni + 16 scene vuote, `--tracker siammask`, circa 35–40 minuti).
+          - Poi `v4_report.py` e confronto con `runs/v4_acq_t050_k2` (SiamFC, stesse impostazioni); controllo delle soglie di confidenza.
       - **Validazione del simulatore ottico avviata il 2026-11-27** (richiesta dell'utente; dettagli in PLAN, "Validazione del simulatore ottico").
         - Video di prova: Phantom 3 a 1 km, camera Jaegar MK4 + 800 mm, 1800 frame 960x540 a 30 fps.
         - Dati copiati in `datasets/sim_phantom3_1km/` (hash in `datasets/MANIFEST.md`) dall'altro account del PC, `C:\Users\SunCubes-LAP-03_user\Desktop\Fede V\optical simulations`. Gli originali si leggono soltanto.
@@ -290,7 +306,7 @@ Quando l'utente ha le registrazioni (cartelle `recordings/<data_ora>_<nome>/`, g
 2. misurare il divario di dominio (dataset all'aperto contro uso al coperto) e i falsi positivi persistenti della scena, il limite noto della Fase 3;
 3. tarare `CV_SIAMFC_ACQUIRE_MIN_SCORE`, le soglie di perdita e la confidenza; se servono, aggiungere i frame etichettati al dataset del detector (PLAN Fase 2, punto 4).
 
-**Stato git:** tutto committato fino a `01c9820` "Fix pointing" (soglia di aggancio e punto di mira compresi). **Non ancora committati** (P7 passo 0, 2026-11-19): `PLAN.md`, questo file e la cartella nuova `cuasp_siamfc/experiments/siammask/`. La cartella `reference/siammask_dl/` (16 MB: zip e sorgenti originali di SiamMask) non è tracciata: decide l'utente se versionarla o ignorarla.
+**Stato git (2026-12-03):** sul branch `siamfc-python` tutto committato fino a `e4e7539` "Flight comparison" (`reference/siammask_dl/` compresa). Il branch **`siamMask-python`** è stato creato da `e4e7539` per SiamMask; contiene modifiche **non committate** (P7: controllo sui simulati e passo 1). I commit li fa l'utente.
 
 **Ultima modifica fatta (2026-11-11), opzione A scelta dall'utente:** in `MotorCommandDispatcher` lo stop su perdita viene inviato dal worker `_run()` invece che da un task separato, quindi arriva sempre dopo un `abs_rotate` già in volo. Un comando la cui lettura encoder era in corso al momento della perdita viene scartato. È documentato come cambiamento di comportamento rispetto a C-UASP in `cuasp_siamfc/PROVENANCE.md` e nel README ("Behaviour changes with respect to C-UASP"). In C-UASP la corsa resta, perché quel repository non si modifica. Test end-to-end 30/30, suite 251 passati + 1 fallimento noto.
 
