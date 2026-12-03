@@ -272,8 +272,8 @@ POINTING_FROM_RAD_TO_CMD = 180.0 / math.pi
 # "verify correct axis mapping and signs at low authority."
 POINTING_AZ_DIR_CMD = 1.0
 POINTING_PO_DIR_CMD = -1.0
-CV_CUAS_PBVS_MAX_ERROR_DEG = 30.0  # deg, transport sanity clamp only
-CV_CUAS_PBVS_GAIN = 1.0  # visual-error gain (control/README.md's "Preferred
+CV_CUAS_PBVS_MAX_ERROR_DEG = 1.0  # V8 TEMPORARY (2026-12-02, reduced authority; nominal 30.0). deg, transport sanity clamp only
+CV_CUAS_PBVS_GAIN = 0.75  # V8 TEMPORARY (2026-12-02, user choice, pointer drive parameters changed; nominal 1.0). visual-error gain (control/README.md's "Preferred
 # baseline command formulation": q_cmd_deg = q_base_deg + K_visual *
 # axis_sign_map(error_deg)). 1.0 == no scaling, exactly matching real
 # behavior before this constant existed. Applied before the transport clamp
@@ -405,7 +405,7 @@ CV_CUAS_DEBUG_VIDEO = 0
 # SiamFC run cannot move the motors by mistake. The C-UASP safety rules require live
 # tests to start with motor commands disabled. Enable only for the motors-on bench
 # test (PLAN.md, V8), deliberately.
-CV_CUAS_ENABLE_MOTOR_COMMANDS = 0
+CV_CUAS_ENABLE_MOTOR_COMMANDS = 0  # V8 paused 2026-12-03: back to 0 (enable only for the motors-on bench test). Gain/limit below still V8 TEMPORARY.
 IP = "192.168.0.109"
 PORT = 8123
 CV_CUAS_MOTOR_COMMAND_HZ = 50.0

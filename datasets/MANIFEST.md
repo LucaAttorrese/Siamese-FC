@@ -208,3 +208,18 @@ read-only from `C:\Users\SunCubes-LAP-03_user\Documents\V-optics video drone\` (
 Real counterpart: `recordings/20261130_133118_drone_in_volo_ground_truth_valido_1` (Mavic Mini
 hovering at 21.31 m, 0 dB) and the empty scene `recordings/20261130_132954_sfondo_vuoto_6_finale__0db`.
 Results: `runs/sim_vs_real_mavic_21m/`.
+
+## Simulated: `sim_drone_1km_10ms/` (drone at 10 m/s, 2026-12-03)
+
+Same tool; copied read-only from `SunCubes-LAP-03_user`, `Desktop\Fede V\optical simulations\Video e fotogrammi`
+(the originals were not modified; copy checked file by file against the source hashes).
+
+- `frames/`: the 300 PNG frames `video_drone_1km_10ms_30fps_00001..00300.png` (1280x962, colour,
+  30 fps per the name, 10 s; 158 419 041 B). Static camera, cloudy-sky background, multirotor at 1 km.
+  Per-file SHA256 in `frames_sha256.txt` (SHA256 of that list
+  `3ecd99b03d76329fe833af46698a995f513613d74802f6ff7e4957a1ad91b069`).
+- `traiettoria_drone_10ms.csv`: drone trajectory t, x, y, z in mm (301 rows, t = 0..10 s, z = -1 000 000,
+  speed 10 m/s); 12 400 B, SHA256 `63a5fae2b8a70923e40999fad75176e07e210e0ca361fddc816960a9d558a5dd`.
+  No project file in the source folder.
+
+Ground truth and replay results: `runs/sim_drone_1km_10ms/`.

@@ -223,6 +223,10 @@ Sono documentate in `PROVENANCE.md` (cambiamenti di comportamento 3–5) e nel R
             - detector più basso di 0,08–0,10; in movimento 175 istanti sotto 0,5 contro 27 del reale;
             - centro spostato di circa 10–13 px;
             - `compare_v3.json` e video `confronto_v3_*_60s.mp4` in `runs/sim_vs_real_mavic_21m/`.
+      - **Simulazione drone a 10 m/s a 1 km** (2026-12-03, `datasets/sim_drone_1km_10ms/`, 300 frame 1280x962 a 30 fps, camera ferma; risultati in `runs/sim_drone_1km_10ms/`):
+        - ground truth dalla differenza con lo sfondo, coerente con la traiettoria (24,4 px/m, residuo circa 3 px, forse mezzo frame di sfasamento); drone di circa 36x12 px, 8,1 px/frame;
+        - **con le impostazioni attuali nessun aggancio**: il detector vede il drone (80/82 rilevazioni ≥ 0,5), ma tra due rilevazioni il drone si sposta di 1,1–3,1 volte √(w·h) (circa 21 px) e la conferma (`CV_DETECTOR_CONFIRM_MAX_SHIFT = 1.0`) non scatta mai;
+        - diagnostica solo nel replay con `--detector confirm_max_shift=1.5` (o 2, 3,5: stesso risultato): aggancio al frame 4, copertura 98,7 %, errore del centro 1,0 px, IoU 0,86, confidenza ≥ 0,86. Impostazione del runtime non cambiata.
       - **Registro CSV per frame in `cuasp.py`** (2026-12-01, richiesta dell'utente per la prova dal vivo di V7 a motori spenti):
         - impostazioni `CV_CUAS_FRAME_LOG = 1` e `CV_CUAS_FRAME_LOG_DIR` (vuoto vuol dire `runs/live/`);
         - la sorgente SiamFC raccoglie un record per frame (`drain_frame_records()`, opzione `frame_log`): box, stato, rilevazione applicata, angoli; il ciclo aggiunge il risultato PBVS;
@@ -242,6 +246,32 @@ Sono documentate in `PROVENANCE.md` (cambiamenti di comportamento 3–5) e nel R
           - unica opzione da riga di comando di `cuasp.py`;
           - test e2e con finestra simulata; suite 335 passati + 1 fallimento noto.
           - Nelle prove dal vivo di oggi i frame non sono stati salvati (solo il CSV).
+      - **V8 avviato il 2026-12-02** (motori accesi al banco, decisione dell'utente; il confronto numerico V7 con ArUco è rimandato).
+        - **IMPOSTAZIONI TEMPORANEE in `settings.py`, marcate `V8 TEMPORARY`:** `CV_CUAS_PBVS_GAIN` (0.3 all'inizio, ora 0.75; nominale 1.0), `CV_CUAS_PBVS_MAX_ERROR_DEG = 1.0` (era 30). `CV_CUAS_ENABLE_MOTOR_COMMANDS` era 1 durante le prove, **ora 0** (2026-12-03).
+        - **A fine V8** riportare guadagno e limite ai valori scelti dall'utente (nominali 1.0 e 30).
+        - Con i motori a 1, `test_camera_config_routing.py` fallisce sul controllo dei motori a 0 (atteso).
+        - **Prime due prove (`runs/live/cuasp_20261202_115945`, `..._120259`): motori disabilitati da soli dopo pochi secondi.** Dai dati la camera non si è mai mossa (sfondo fermo nel video) e il drone è rimasto fermo nell'immagine, con errore costante (az −0,72°, po +0,40° con guadagno 0,3) e circa 45 comandi al secondo. Ogni comando è `abs` = encoder + errore: se l'immagine non cambia, il bersaglio si sposta di continuo e il puntatore corre fino a un limite. Ipotesi scartate dopo il log del terminale: la camera è solidale e il puntatore si è mosso per 2–3 s. **Causa trovata:** l'encoder polare legge circa 180,5°, fuori dal limite software ±19,5° di `motors.py` (azimut 24,7°, limite ±29,5°). Ogni `abs` veniva quindi tagliato a po = 19,5°, cioè una richiesta di circa −161° sull'asse polare (avvisi `MOTORS: position reference clipped ... to (…, 19.5)`), e KAS ha disabilitato gli assi senza mostrare errori. Da chiarire con l'utente perché l'asse polare è a 180°. Proposta di sicurezza (non approvata): non inviare comandi e fermarsi se l'encoder è fuori dai limiti, invece di tagliare il comando verso il limite. `CV_CUAS_ENABLE_MOTOR_COMMANDS` è stato messo a 0 per precauzione, poi **riportato a 1 su richiesta dell'utente** (stesso giorno); guadagno e limite sono ancora quelli di V8. **A fine prova va riportato a 0.**
+        - **Prova riuscita con gli assi dentro i limiti** (`runs/live/cuasp_20261202_152021`, guadagno 0,3, limite 1°; prima c'è anche `..._151618`, non analizzato):
+          - aggancio da (−28, +26) mrad, sotto 1 mrad in circa 2,8 s, sovraelongazione in azimut di circa 6 mrad, nessuna in polare; a drone fermo errore ≤ 0,1 mrad, senza oscillazioni;
+          - drone in movimento: ritardo fino a 19 mrad in azimut (circa 1,1°), drone sempre nell'inquadratura; in discesa lenta −4,5 mrad costanti in polare (ritardo);
+          - una perdita all'atterraggio (confidenza 0,17), poi nessun comando accodato; comando massimo 0,39°, il limite di 1° non è mai intervenuto;
+          - 58,6 fps elaborati, detector 51 ms di mediana. L'utente giudica le prestazioni paragonabili a quelle con ArUco.
+        - **Guadagno riportato a 1.0 su richiesta dell'utente** (stesso giorno), prova `runs/live/cuasp_20261202_153821` (non analizzata); poi **guadagno a 0.6** su richiesta dell'utente (`..._154026`). Limite ancora 1° (`V8 TEMPORARY`), motori ancora a 1.
+        - **Confronto dei tre guadagni** (`runs/live/compare_gains.py`, `compare_gains_20261202.json`, `v8_gains_*.png`):
+          - 1.0: **oscillazione continua sull'asse polare**, circa 1 Hz, picco-picco mediano 6,3 mrad (come il ciclo limite polare visto in C-UASP);
+          - 0.6: oscillazione polare residua di circa 2 mrad picco-picco; all'aggancio in azimut la sovraelongazione è del 50–84 %;
+          - 0.3: polare quasi fermo (0,2–0,6 mrad), sovraelongazione circa 20 %, ma ritardo fino a 19 mrad con il drone in movimento;
+          - ritardo puro di circa 0,3 s visibile a ogni aggancio;
+          - nessun comando accodato durante le perdite; due perdite a metà inquadratura sono dovute alla verifica del detector (movimento veloce o score basso), con nuovo aggancio in circa 0,5 s.
+          - Guadagni separati per asse: idea, non proposta né approvata.
+        - **L'utente ha cambiato dei parametri nei driver del puntatore (KAS)** (quali: da chiedere). Prove dopo il cambio: `..._175807` a **0,6** (il `.json` lo conferma: il guadagno a 1.0 è entrato dopo), `..._180133` a 1,0, `..._180327` a 0,75.
+        - **Confronto prima/dopo il cambio dei driver documentato in PLAN, sezione "V8 — Banco con motori accesi"** (2026-12-03; `runs/live/compare_gains_20261202_all.json`, `v8_gains_drivers_20261202_{steps,timelines}.png`, script `compare_gains.py` con la metrica `fast_residual` e `plot_gains.py`):
+          - a 1,0 l'oscillazione è peggiorata: prima ciclo limite regolare sul solo asse polare (±3 mrad), dopo oscillazioni intermittenti su entrambi gli assi (p90 21–26 mrad picco-picco);
+          - a 0,6 agganci migliori (sovraelongazione 28–32 % contro 48–84 %, assestamento 2,2 s contro 3,6–8,6 s), ma raffiche polari fino a ±20 mrad prima assenti;
+          - 0,75: miglior quota entro 1,5 mrad (39 %), sovraelongazioni alte;
+          - perdite tutte sicure (0 comandi accodati): a 0,6 verifiche fallite con drone veloce nell'immagine (probabile sfocatura), a 0,75 confidenza di SiamFC sotto 0,25 con il detector che vede ancora il drone; nuovo aggancio in 0,2–4,3 s;
+          - cautela: volo a mano diverso in ogni prova; per un confronto pulito serve lo stesso schema di volo.
+        - **V8 in pausa dal 2026-12-03: `CV_CUAS_ENABLE_MOTOR_COMMANDS = 0`.** Restano `V8 TEMPORARY` il guadagno **0,75** e il limite **1°**. Da decidere con l'utente: parametri KAS, guadagno e limite definitivi, proposta di sicurezza sugli encoder fuori limite.
       - **Prossimi passi possibili** (da far scegliere all'utente):
         - resto della fase 3: `reinit_iou`, verifica più frequente a confidenza intermedia, dimensione minima dei box legata alla distanza; nessuno è proposto né approvato;
         - fase 4, validazione finale di V4;

@@ -203,7 +203,7 @@ Specifica originale:
 | V5 latenza | `tools/bench_siamfc.py` su frame 2592x1944 | Entro il budget del frame con il detector attivo: 16,0 ms a 62,6 fps (camera dal 2026-11-16) | 🟡 **Al limite** (2026-11-16, 5060 Laptop, frame 2040x1536 a 62,6 fps):<br>• SiamFC da solo: 6,0–7,8 ms medi, p99 ≤ 8,6;<br>• sorgente completa con il detector: mediana 6,3 ms, p95 12,4, **p99 17,6**, max 33.<br>Il 2,3 % dei frame sfora i 16 ms, mai due di fila, a circa 5 Hz: è la contesa con la verifica del detector. Nessun effetto pratico: comandi motore a 50 Hz al massimo, campioni validi 250 ms. Rimedio noto, non applicato: chiamare YOLO senza `predict` di Ultralytics. Dettagli nel README |
 | V6 pytest | Suite in `cuasp_siamfc/tests` | Tutto verde; senza torch i test SiamFC vengono saltati, non falliscono | 🟡 Verde, a parte il test ArUco già rotto in C-UASP (2026-11-11: 251 passati + 1; e2e `cuasp.main()` → server motori simulato stabile, 30/30) |
 | V7 banco, motori spenti | IDS dal vivo con `CV_CUAS_ENABLE_MOTOR_COMMANDS=0`. Drone **con ArUco montati**: la pipeline ArUco registrata fa da riferimento offline per SiamFC sugli stessi frame | Limite deciso il 2026-11-19 (da rivedere con la dimensione dello spot laser): scarto medio ≤ 0,5 mrad per asse e 95 % dei frame entro 1,5 mrad; segni az/po corretti | 🟡 Strumento `tools/v7_compare.py` pronto e provato sul blocco C (2026-11-23, sezione "V7" sotto); manca la sessione al banco |
-| V8 banco, motori accesi | Gain ridotto, poi nominale; prova di perdita e riaggancio → `stop[0]=1`. **Promemoria (richiesto dall'utente il 2026-11-10): i comandi motore sono disabilitati di default (`CV_CUAS_ENABLE_MOTOR_COMMANDS = 0`); vanno abilitati esplicitamente solo per questa prova, ricordandolo all'utente prima di iniziare.** La corsa stop/`abs` del dispatcher è risolta (Fase 4, 2026-11-11): in V8 verificare sul banco che dopo lo stop su perdita non arrivino altri comandi | Nessuna oscillazione nuova, stop su perdita verificato | ⏳ |
+| V8 banco, motori accesi | Gain ridotto, poi nominale; prova di perdita e riaggancio → `stop[0]=1`. **Promemoria (richiesto dall'utente il 2026-11-10): i comandi motore sono disabilitati di default (`CV_CUAS_ENABLE_MOTOR_COMMANDS = 0`); vanno abilitati esplicitamente solo per questa prova, ricordandolo all'utente prima di iniziare.** La corsa stop/`abs` del dispatcher è risolta (Fase 4, 2026-11-11): in V8 verificare sul banco che dopo lo stop su perdita non arrivino altri comandi | Nessuna oscillazione nuova, stop su perdita verificato | 🟡 **In corso, in pausa dal 2026-12-03** (dettagli in "V8 — Banco con motori accesi"):<br>• stop su perdita verificato: nessun comando accodato in nessuna perdita;<br>• aggancio e inseguimento funzionano a 0,3–1,0;<br>• oscillazione a circa 1 Hz: sul solo asse polare a guadagno 1,0 prima del cambio dei driver KAS, su entrambi gli assi e più ampia dopo;<br>• guadagno e limite definitivi da decidere |
 
 ### V7 — Confronto con il riferimento ArUco
 
@@ -422,6 +422,61 @@ Dopo la prova, su richiesta dell'utente, `CV_CUAS_DEBUG_DRAW_HZ` è passato da 2
   - Le tre transizioni dirette da "perso" a "segue", con salti di 220–510 px, sono nuovi agganci del detector (score 0,65–0,74) su un drone rientrato da un altro punto. Le verifiche seguenti sono a 0,7–0,8, centrate sul tracker.
 - **Unica perdita in mezzo all'inquadratura** (prova 3, 165,4 s, 267 px dal bordo): drone molto veloce, circa 33 px per frame, cioè circa 2000 px/s. La confidenza era alta (0,93–1,00), ma le verifiche del detector sono fallite (0,41, poi nessun box); probabile sfocatura da movimento a 15 ms di esposizione. Nuovo aggancio dopo 1,4 s. Comportamento sicuro: nessun campione valido mentre il drone era perso.
 - **Segni** sempre coerenti (correlazione ±1,00). Escursione fino a −54..+29 mrad in azimut e −29..+33 mrad in elevazione.
+
+### V8 — Banco con motori accesi (2026-12-02)
+
+`cuasp.py` con la camera IDS sul puntatore e i motori PCMM/KAS abilitati, drone pilotato a mano a circa 21 m. Registri per frame in `runs/live/cuasp_20261202_*.csv` (con `.json` delle impostazioni e video della finestra di debug). Analisi con `runs/live/compare_gains.py` (metriche) e `runs/live/plot_gains.py` (grafici).
+
+**Impostazioni temporanee** in `settings.py`, marcate `V8 TEMPORARY`:
+- `CV_CUAS_PBVS_MAX_ERROR_DEG = 1.0` (nominale 30): autorità ridotta per la prova;
+- `CV_CUAS_PBVS_GAIN`: 0,3 → 1,0 → 0,6 → (driver cambiati) 0,6 → 1,0 → 0,75, sempre su richiesta dell'utente; nominale 1,0;
+- `CV_CUAS_ENABLE_MOTOR_COMMANDS`: 1 durante le prove, **riportato a 0 il 2026-12-03** con V8 in pausa.
+
+A fine V8 vanno decisi con l'utente il guadagno e il limite definitivi.
+
+**Prime due prove: motori disabilitati da soli** (`..._115945`, `..._120259`).
+- L'encoder polare leggeva circa 180,5°, fuori dal limite software ±19,5° di `motors.py`.
+- Ogni comando `abs` (encoder + errore) veniva tagliato a 19,5°, cioè una richiesta di circa −161°, e KAS ha disabilitato gli assi senza errori visibili.
+- Con gli assi dentro i limiti le prove sono andate bene.
+- **Proposta di sicurezza, non approvata:** non avviare, e non inviare `abs`, se un encoder è fuori dai limiti, invece di tagliare il comando verso il limite.
+
+**Confronto dei guadagni, prima e dopo il cambio dei parametri dei driver KAS** fatto dall'utente nel pomeriggio. I parametri cambiati non sono documentati qui: da chiedere. Risultati in `runs/live/compare_gains_20261202_all.json`, `v8_gains_drivers_20261202_steps.png` e `..._timelines.png`. Il primo confronto, solo prima del cambio, è in `compare_gains_20261202.json` e `v8_gains_{steps,timelines}_20261202.png`.
+
+| | 0,3 prima (`151618`, `152021`) | 0,6 prima (`154026`) | 1,0 prima (`153821`) | 0,6 dopo (`175807`) | 0,75 dopo (`180327`) | 1,0 dopo (`180133`) |
+|---|---|---|---|---|---|---|
+| Durata / in tracking (s) | 137 / 70 | 152 / 136 | 76 / 60 | 127 / 90 | 129 / 122 | 61 / 54 |
+| Errore radiale: mediana / p95 (mrad) | 4,0–4,2 / 18 | 2,5 / 12,5 | 2,1 / 8,7 | 3,2 / 18,4 | 2,3 / 16,1 | 4,2 / 15,1 |
+| Frame entro 1,5 mrad | 27–29 % | 36 % | 22 % | 27 % | 39 % | 20 % |
+| Agganci con errore iniziale ≥ 10 mrad: sovraelongazione in azimut | 20–22 % | 48–84 % | 56 % | 28–32 % | 44–90 % | 59 % |
+| Agganci: tempo per restare sotto 1 mrad | 2,5–3,3 s | 3,6–8,6 s | 5,9 s | 2,1–2,3 s | 2,5–10,1 s | mai (24 s) |
+| Parte veloce dell'errore, azimut: picco-picco su 1 s, mediana / p90 (mrad) | 0,5–0,8 / 3,2–3,5 | 3,4 / 13,7 | 1,6 / 13,3 | 1,1 / 22,0 | 2,6 / 11,9 | 7,1 / 26,0 |
+| Idem, polare | 0,2–0,6 / 1,7–3,9 | 2,0 / 3,5 | **6,3 / 7,6** | 2,6 / 9,4 | 1,9 / 14,5 | **5,7 / 21,5** |
+| Comandi al limite di 1° | 0 | 0,5 % | 1,5 % | 1,7 % | 2,2 % | 3,0 % |
+| Perdite (a metà inquadratura) | 2 (1) | 3 (1) | 1 (1) | 5 (5) | 6 (6) | 1 (1) |
+| Comandi accodati durante le perdite | 0 | 0 | 0 | 0 | 0 | 0 |
+
+"Parte veloce" è l'errore meno la sua mediana mobile su 2 s, dai 3 s dopo ogni aggancio. Toglie il ritardo dovuto al moto lento del drone e lascia oscillazioni e movimenti rapidi. Frequenza dominante circa 1 Hz in tutte le prove.
+
+**Lettura**
+- **Il cambio dei driver non ha tolto l'oscillazione; a guadagno 1,0 l'ha peggiorata.**
+  - Prima: ciclo limite regolare sul solo asse polare, circa 1 Hz e ±3 mrad.
+  - Dopo: oscillazioni intermittenti più ampie su entrambi gli assi (p90 21–26 mrad picco-picco), e l'errore non resta mai sotto 1 mrad.
+- **A 0,6 gli agganci sono migliorati:** sovraelongazione 28–32 % contro 48–84 % e assestamento in circa 2,2 s contro 3,6–8,6 s. Ma sull'asse polare compaiono raffiche di oscillazione fino a ±20 mrad, prima assenti (p90 9,4 contro 3,5). Hanno forma smorzata e partono da movimenti del drone: l'anello polare sembra meno smorzato.
+- **0,75 dà la miglior quota di frame entro 1,5 mrad (39 %)**, ma con sovraelongazioni alte e le stesse raffiche polari.
+- **0,3 resta il più calmo**, ma con ritardo fino a 19 mrad quando il drone si muove.
+- **Ritardo puro di circa 0,3 s** visibile a ogni aggancio, in tutte le prove.
+- **Cautela:** il drone era pilotato a mano e in modo diverso in ogni prova, quindi le metriche di errore contengono anche il moto del drone. I confronti più solidi sono gli agganci e la presenza o meno di oscillazioni a drone fermo. Per un confronto pulito servirebbe lo stesso schema di volo per ogni guadagno, per esempio volo stazionario più spostamenti a gradino.
+
+**Perdite dopo il cambio dei driver.** Tutte sicure: nessun comando accodato e nuovo aggancio confermato dal detector.
+- `175807` (0,6): 5 perdite per verifica del detector fallita due volte di seguito (nessun box), con la confidenza di SiamFC alta (0,57–0,96). Avvengono con il drone che si muove veloce nell'immagine, 640–1400 px/s, durante le oscillazioni del puntatore. Probabile sfocatura da movimento con 15 ms di esposizione. Nuovo aggancio in 0,3–4,3 s.
+- `180327` (0,75): 4 perdite su 6 per confidenza di SiamFC sotto 0,25 per 5 frame, mentre il detector vedeva ancora il drone (0,66–0,79). Le altre 2 sono verifiche fallite. Nuovo aggancio in 0,18–0,67 s.
+- `180133` (1,0): 1 perdita per confidenza (0,17), nuovo aggancio in 0,18 s.
+
+**Da decidere con l'utente**
+- Quali parametri dei driver KAS sono stati cambiati, e se tornare a quelli di prima.
+- Il guadagno definitivo. Idea, non proposta né approvata: guadagni separati per asse.
+- Il limite `CV_CUAS_PBVS_MAX_ERROR_DEG`.
+- La proposta di sicurezza sugli encoder fuori dai limiti.
 
 ### V4b — Ricerca degli iperparametri del tracker
 
